@@ -250,8 +250,12 @@ def compute_and_store_levels(cfg: dict) -> dict:
     synthetic_future = float(round(atm_strike + (round(ce_ohlc["close"]) - round(pe_ohlc["close"]))))
     prev_erz_ce_iv = float(round(prev_erz_ce_iv))
     prev_erz_pe_iv = float(round(prev_erz_pe_iv))
-    tz_mid = float(round(prev_day_mid / 50.0) * 50)
-    tz_low, tz_high = float(tz_mid - 30), float(tz_mid + 30)
+    from decimal import Decimal, ROUND_HALF_UP
+    def _round10(v: float) -> float:
+        return float((Decimal(str(v)) / Decimal("10")).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * 10)
+    tz_high = _round10(atm_strike + ce_ohlc["low"])
+    tz_low = _round10(atm_strike - pe_ohlc["low"])
+    tz_mid = float(round((tz_high + tz_low) / 2.0, 2))
     opt_r1 = float(round(atm_strike + round(ce_ohlc["low"])))
     opt_s1 = float(round(atm_strike - round(pe_ohlc["low"])))
     wzr_ce_iv = round(max(0.0, synth_fut - wzr_ce_strike), 2)
