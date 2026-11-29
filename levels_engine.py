@@ -179,25 +179,31 @@ def compute_and_store_levels(cfg: dict) -> dict:
 
     strikes = {}
     for k, legs in oc_map.items():
-        strike = int(round(float(k)))
-        ce = legs.get("ce") or {}
-        pe = legs.get("pe") or {}
-        ce_prev = float(ce.get("previous_close_price") or ce.get("last_price") or 0)
-        pe_prev = float(pe.get("previous_close_price") or pe.get("last_price") or 0)
-        if ce.get("security_id") and pe.get("security_id") and ce_prev > 0 and pe_prev > 0:
-            strikes[strike] = {
+        s = int(round(float(k)))
+        ce, pe = legs.get("ce") or {}, legs.get("pe") or {}
+        if ce.get("security_id") and pe.get("security_id"):
+            cp = float(ce.get("previous_close_price") or ce.get("last_price") or 0)
+            pp = float(pe.get("previous_close_price") or pe.get("last_price") or 0)
+            strikes[s] = {
                 "ce_id": str(ce["security_id"]),
                 "pe_id": str(pe["security_id"]),
-                "ce_prev": ce_prev,
-                "pe_prev": pe_prev,
-                "gap": round(abs(ce_prev - pe_prev), 2),
+                "ce_prev": cp,
+                "pe_prev": pp,
+                "gap": round(abs(cp - pp), 2) if (cp > 0 and pp > 0) else 999999.0,
             }
-
     if not strikes:
         raise RuntimeError("Empty option chain strikes from Dhan API")
-
-    near_strikes = {s: d for s, d in strikes.items() if abs(s - spot_ref) <= 250} if spot_ref > 0 else strikes
-    pool = near_strikes or strikes
+    near = {s: d for s, d in strikes.items() if abs(s - spot_ref) <= 200} if spot_ref > 0 else strikes
+    pool = near or strikes
+    for s, d in sorted(pool.items()):
+        try:
+            co = fetch_prev_ohlc(headers, d["ce_id"])
+            po = fetch_prev_ohlc(headers, d["pe_id"])
+            d["ce_prev"], d["pe_prev"] = co["close"], po["close"]
+            d["gap"] = round(abs(co["close"] - po["close"]), 2)
+            time.sleep(0.25)
+        except Exception:
+            pass
     atm_strike, atm_info = min(pool.items(), key=lambda x: x[1]["gap"])
 
     ce_ohlc = fetch_prev_ohlc(headers, atm_info["ce_id"])
