@@ -278,11 +278,49 @@ class SignalEngine:
         bep_hi_rev = getattr(self, "_bep_hi_touched", False) and (not getattr(self, "_bep_hi_rev_traded", False)) and bep_hi > 0 and spot < (bep_hi - 20.0) and live_fut < spot
         bep_lo_rev = getattr(self, "_bep_lo_touched", False) and (not getattr(self, "_bep_lo_rev_traded", False)) and bep_lo > 0 and spot > (bep_lo + 20.0) and live_fut > spot
 
+        # 3-minute ATM CE/PE option-chart reversals (H/L BEP, Common ATM Mid, Straddle Sum, Prev H/L)
+        bep_pts = float(self.levels.get("bep_points") or 0)
+        s_mid = float(self.levels.get("straddle_mid") or 0)
+        s_sum = float(self.levels.get("straddle_sum") or 0)
+        inst_map = self.levels.get("instruments") or {}
+        ce_inst = inst_map.get("ATM_CE") or {}
+        pe_inst = inst_map.get("ATM_PE") or {}
+        ce_sup_lvls = [v for v in (bep_pts, s_mid, float(ce_inst.get("prev_low") or 0)) if v > 0]
+        pe_sup_lvls = [v for v in (bep_pts, s_mid, float(pe_inst.get("prev_low") or 0)) if v > 0]
+        ce_res_lvls = [v for v in (s_sum, float(ce_inst.get("prev_high") or 0)) if v > 0]
+        pe_res_lvls = [v for v in (s_sum, float(pe_inst.get("prev_high") or 0)) if v > 0]
+
+        opt_ce_sup_rev = False
+        opt_ce_rej_rev = False
+        ac_hist = list(self.hist_candles.get("ATM_CE") or [])
+        if ac_hist:
+            ac_c = ac_hist[-1]
+            if id(ac_c) != getattr(self, "_last_ac_rev_id", None):
+                if ac_c.close > ac_c.open and any(ac_c.low <= lv * 1.01 and ac_c.close > lv for lv in ce_sup_lvls):
+                    opt_ce_sup_rev = True
+                    self._last_ac_rev_id = id(ac_c)
+                elif ac_c.close < ac_c.open and any(ac_c.high >= lv * 0.99 and ac_c.close < lv for lv in ce_res_lvls):
+                    opt_ce_rej_rev = True
+                    self._last_ac_rev_id = id(ac_c)
+
+        opt_pe_sup_rev = False
+        opt_pe_rej_rev = False
+        ap_hist = list(self.hist_candles.get("ATM_PE") or [])
+        if ap_hist:
+            ap_c = ap_hist[-1]
+            if id(ap_c) != getattr(self, "_last_ap_rev_id", None):
+                if ap_c.close > ap_c.open and any(ap_c.low <= lv * 1.01 and ap_c.close > lv for lv in pe_sup_lvls):
+                    opt_pe_sup_rev = True
+                    self._last_ap_rev_id = id(ap_c)
+                elif ap_c.close < ap_c.open and any(ap_c.high >= lv * 0.99 and ap_c.close < lv for lv in pe_res_lvls):
+                    opt_pe_rej_rev = True
+                    self._last_ap_rev_id = id(ap_c)
+
         pe_erz_break = (pe_combo > 0 and erz_pe > pe_combo and live_fut < atm_strike and (tz_lo <= 0 or spot < tz_lo))
         ce_erz_break = (ce_combo > 0 and erz_ce > ce_combo and live_fut > atm_strike and (tz_hi <= 0 or spot > tz_hi))
 
-        if in_window and not open_trade and cooldown_ok and (self.upper_bep_absorbed or pe_erz_break or tz_pe_break or tz_pe_bounce or bep_hi_rev) and self.pe_state != "TRIGGERED":
-            reason = "BEP High Reversal" if bep_hi_rev else ("TZ Retest Breakdown" if tz_pe_bounce else ("TZ Breakdown" if tz_pe_break else ("3m ORB Breakdown" if self.upper_bep_absorbed else "ERZ PE Breakout")))
+        if in_window and not open_trade and cooldown_ok and (self.upper_bep_absorbed or pe_erz_break or tz_pe_break or tz_pe_bounce or bep_hi_rev or opt_pe_sup_rev or opt_ce_rej_rev) and self.pe_state != "TRIGGERED":
+            reason = "Straddle Sum Rejection" if opt_ce_rej_rev else ("ATM PE Support Reversal" if opt_pe_sup_rev else ("BEP High Reversal" if bep_hi_rev else ("TZ Retest Breakdown" if tz_pe_bounce else ("TZ Breakdown" if tz_pe_break else ("3m ORB Breakdown" if self.upper_bep_absorbed else "ERZ PE Breakout")))))
             pe_brk = round(ep_hist[-1].high, 2) if ep_hist else erz_pe
             self.pe_state, self.upper_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY PE"
             if bep_hi_rev: self._bep_hi_rev_traded = True
@@ -298,8 +336,8 @@ class SignalEngine:
                 tgt_p = trade["target_price"] if trade else round(exec_ltp + float(self.cfg.get("target_points", 60.0)), 2)
                 self.notifier.alert_signal("BUY PE", exec_leg["strike"], "PE", exec_ltp, sl_p, tgt_p, qty, self.levels["erz_pe_strike"], erz_pe, pe_brk, spot, bool(trade))
 
-        if in_window and not open_trade and cooldown_ok and (self.lower_bep_absorbed or ce_erz_break or tz_ce_break or tz_ce_bounce or bep_lo_rev) and self.ce_state != "TRIGGERED":
-            reason = "BEP Low Reversal" if bep_lo_rev else ("TZ Retest Breakout" if tz_ce_bounce else ("TZ Breakout" if tz_ce_break else ("3m ORB Breakout" if self.lower_bep_absorbed else "ERZ CE Breakout")))
+        if in_window and not open_trade and cooldown_ok and (self.lower_bep_absorbed or ce_erz_break or tz_ce_break or tz_ce_bounce or bep_lo_rev or opt_ce_sup_rev or opt_pe_rej_rev) and self.ce_state != "TRIGGERED":
+            reason = "Straddle Sum Rejection" if opt_pe_rej_rev else ("ATM CE Support Reversal" if opt_ce_sup_rev else ("BEP Low Reversal" if bep_lo_rev else ("TZ Retest Breakout" if tz_ce_bounce else ("TZ Breakout" if tz_ce_break else ("3m ORB Breakout" if self.lower_bep_absorbed else "ERZ CE Breakout")))))
             ce_brk = round(ec_hist[-1].high, 2) if ec_hist else erz_ce
             self.ce_state, self.lower_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY CE"
             if bep_lo_rev: self._bep_lo_rev_traded = True
