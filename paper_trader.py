@@ -28,7 +28,7 @@ class PaperTrader:
             "INSERT INTO signal_logs (ts, level, message) VALUES (?, ?, ?)",
             (datetime.now(IST).strftime("%H:%M:%S"), level, message),
         )
-        conn.execute("DELETE FROM signal_logs WHERE id <= (SELECT MAX(id) - 500 FROM signal_logs)")
+        conn.execute("DELETE FROM signal_logs WHERE level IN ('SYS', 'WARN') AND id NOT IN (SELECT id FROM signal_logs WHERE level IN ('SYS', 'WARN') ORDER BY id DESC LIMIT 200)")
         conn.commit()
         conn.close()
 

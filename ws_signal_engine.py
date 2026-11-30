@@ -225,7 +225,7 @@ class SignalEngine:
         open_trade = self.trader.get_open_trade()
         if getattr(self, "_had_open_trade", False) and not open_trade:
             self.ce_state, self.pe_state, self.active_signal = "IDLE", "IDLE", "WAITING"
-            self._cooldown_until = datetime.now(IST).timestamp() + float(self.cfg.get("reentry_cooldown_sec", 180))
+            self._cooldown_until = datetime.now(IST).timestamp() + float(self.cfg.get("reentry_cooldown_sec", 5))
         self._had_open_trade = bool(open_trade)
 
         atm_strike = float(self.levels["atm_strike"])
