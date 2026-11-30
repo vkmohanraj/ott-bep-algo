@@ -285,10 +285,10 @@ class SignalEngine:
         inst_map = self.levels.get("instruments") or {}
         ce_inst = inst_map.get("ATM_CE") or {}
         pe_inst = inst_map.get("ATM_PE") or {}
-        ce_sup_lvls = [v for v in (bep_pts, s_mid, float(ce_inst.get("prev_low") or 0)) if v > 0]
-        pe_sup_lvls = [v for v in (bep_pts, s_mid, float(pe_inst.get("prev_low") or 0)) if v > 0]
-        ce_res_lvls = [v for v in (s_sum, float(ce_inst.get("prev_high") or 0)) if v > 0]
-        pe_res_lvls = [v for v in (s_sum, float(pe_inst.get("prev_high") or 0)) if v > 0]
+        ce_sup_lvls = [v for v in (bep_pts, s_mid, float(ce_inst.get("prev_low") or 0), float(ce_inst.get("prev_high") or 0)) if v > 0]
+        pe_sup_lvls = [v for v in (bep_pts, s_mid, float(pe_inst.get("prev_low") or 0), float(pe_inst.get("prev_high") or 0)) if v > 0]
+        ce_res_lvls = [v for v in (s_sum, float(ce_inst.get("prev_high") or 0), float(ce_inst.get("prev_low") or 0)) if v > 0]
+        pe_res_lvls = [v for v in (s_sum, float(pe_inst.get("prev_high") or 0), float(pe_inst.get("prev_low") or 0)) if v > 0]
 
         opt_ce_sup_rev = False
         opt_ce_rej_rev = False
