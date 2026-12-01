@@ -373,9 +373,9 @@
           <td>${t.entry_price.toFixed(2)}</td>
           <td>${t.sl_price.toFixed(2)}</td>
           <td>${t.target_price.toFixed(2)}</td>
-          <td>${t.exit_price ? t.exit_price.toFixed(2) : '--'}</td>
+          <td>${t.exit_price ? t.exit_price.toFixed(2) : (t.live_ltp ? t.live_ltp.toFixed(2) + ' (LTP)' : '--')}</td>
           <td>${t.status}${t.exit_reason ? ' ('+t.exit_reason+')' : ''}</td>
-          <td style="color:${t.pnl >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:700;">₹${t.pnl.toFixed(2)}</td>
+          <td style="color:${t.pnl >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:700;">₹${t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(2)}</td>
         </tr>
       `).join('') || '<tr><td colspan="12" style="color:var(--muted)">No paper trades yet today</td></tr>';
 
