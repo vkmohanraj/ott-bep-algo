@@ -101,6 +101,34 @@ def init_db(db_path: str):
     conn.close()
 
 
+def _intraday_session_ohlc(headers: dict, security_id: str, segment: str, instrument: str, session_date: str):
+    payload = {
+        "securityId": str(security_id),
+        "exchangeSegment": segment,
+        "instrument": instrument,
+        "interval": "5",
+        "oi": False,
+        "fromDate": f"{session_date} 09:15:00",
+        "toDate": f"{session_date} 15:30:00",
+    }
+    resp = _safe_post(f"{DHAN_BASE}/charts/intraday", headers=headers, json=payload, timeout=15)
+    if resp.status_code != 200:
+        return None
+    d = resp.json()
+    closes = d.get("close") or []
+    if not closes:
+        return None
+    opens = d.get("open") or closes
+    highs = d.get("high") or closes
+    lows = d.get("low") or closes
+    return {
+        "open": float(opens[0]),
+        "high": float(max(highs)),
+        "low": float(min(lows)),
+        "close": float(closes[-1]),
+    }
+
+
 def fetch_prev_ohlc(headers: dict, security_id: str) -> dict:
     today = datetime.now(IST).date()
     from_date = (today - timedelta(days=10)).strftime("%Y-%m-%d")
@@ -117,6 +145,12 @@ def fetch_prev_ohlc(headers: dict, security_id: str) -> dict:
     resp = _safe_post(f"{DHAN_BASE}/charts/historical", headers=headers, json=payload, timeout=15)
     resp.raise_for_status()
     data = resp.json()
+    ts_list = data.get("timestamp") or []
+    last_bar_date = datetime.fromtimestamp(ts_list[-1], IST).strftime("%Y-%m-%d") if ts_list else ""
+    if last_bar_date < to_date:
+        intra = _intraday_session_ohlc(headers, security_id, "NSE_FNO", "OPTIDX", to_date)
+        if intra:
+            return intra
     return {
         "open": float(data["open"][-1]),
         "high": float(data["high"][-1]),
@@ -141,6 +175,12 @@ def fetch_spot_prev_ohlc(headers: dict) -> dict:
     resp = _safe_post(f"{DHAN_BASE}/charts/historical", headers=headers, json=payload, timeout=15)
     resp.raise_for_status()
     data = resp.json()
+    ts_list = data.get("timestamp") or []
+    last_bar_date = datetime.fromtimestamp(ts_list[-1], IST).strftime("%Y-%m-%d") if ts_list else ""
+    if last_bar_date < to_date:
+        intra = _intraday_session_ohlc(headers, "13", "IDX_I", "INDEX", to_date)
+        if intra:
+            return intra
     return {
         "open": float(data["open"][-1]),
         "high": float(data["high"][-1]),
@@ -175,15 +215,24 @@ def compute_and_store_levels(cfg: dict) -> dict:
     oc_resp.raise_for_status()
     oc_data = oc_resp.json().get("data", {})
     oc_map = oc_data.get("oc", {})
-    spot_ref = float(oc_data.get("last_price") or 0)
+    try:
+        spot_ohlc_pre = fetch_spot_prev_ohlc(headers)
+        spot_ref = float(spot_ohlc_pre["close"])
+    except Exception:
+        spot_ref = float(oc_data.get("last_price") or 0)
 
+    pre_open = datetime.now(IST).strftime("%H:%M") < "09:15"
     strikes = {}
     for k, legs in oc_map.items():
         s = int(round(float(k)))
         ce, pe = legs.get("ce") or {}, legs.get("pe") or {}
         if ce.get("security_id") and pe.get("security_id"):
-            cp = float(ce.get("previous_close_price") or ce.get("last_price") or 0)
-            pp = float(pe.get("previous_close_price") or pe.get("last_price") or 0)
+            if pre_open:
+                cp = float(ce.get("last_price") or ce.get("previous_close_price") or 0)
+                pp = float(pe.get("last_price") or pe.get("previous_close_price") or 0)
+            else:
+                cp = float(ce.get("previous_close_price") or ce.get("last_price") or 0)
+                pp = float(pe.get("previous_close_price") or pe.get("last_price") or 0)
             strikes[s] = {
                 "ce_id": str(ce["security_id"]),
                 "pe_id": str(pe["security_id"]),
