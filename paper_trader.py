@@ -24,6 +24,7 @@ class PaperTrader:
             "last_exit_reason TEXT DEFAULT 'NONE'",
             "mfe_pts REAL DEFAULT 0.0",
             "mae_pts REAL DEFAULT 0.0",
+            "market_sentiment TEXT DEFAULT 'NEUTRAL'",
         ):
             try:
                 conn.execute(f"ALTER TABLE paper_trades ADD COLUMN {col_def}")
@@ -123,10 +124,11 @@ class PaperTrader:
         entry_spot = float(meta.get("entry_spot") or 0.0)
         entry_synth_fut = float(meta.get("entry_synth_fut") or 0.0)
         entry_straddle_sum = float(meta.get("entry_straddle_sum") or 0.0)
+        market_sentiment = str(meta.get("market_sentiment") or "NEUTRAL")
 
         conn.execute(
-            "INSERT INTO paper_trades (trade_date, signal_type, option_type, strike, security_id, qty, entry_time, entry_price, sl_price, target_price, status, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_last_exit, last_exit_reason, mfe_pts, mae_pts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, 0.0, 0.0)",
-            (today, signal_type, option_type, strike, security_id, qty, now_str, ltp, sl_price, target_price, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_exit, last_exit_reason),
+            "INSERT INTO paper_trades (trade_date, signal_type, option_type, strike, security_id, qty, entry_time, entry_price, sl_price, target_price, status, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_last_exit, last_exit_reason, mfe_pts, mae_pts, market_sentiment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, 0.0, 0.0, ?)",
+            (today, signal_type, option_type, strike, security_id, qty, now_str, ltp, sl_price, target_price, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_exit, last_exit_reason, market_sentiment),
         )
         conn.commit()
         conn.close()

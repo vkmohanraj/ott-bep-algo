@@ -107,6 +107,7 @@ def init_db(db_path: str):
         "last_exit_reason TEXT DEFAULT 'NONE'",
         "mfe_pts REAL DEFAULT 0.0",
         "mae_pts REAL DEFAULT 0.0",
+        "market_sentiment TEXT DEFAULT 'NEUTRAL'",
     ):
         try:
             cur.execute(f"ALTER TABLE paper_trades ADD COLUMN {col_def}")

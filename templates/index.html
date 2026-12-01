@@ -116,7 +116,7 @@
     <div style="overflow-x:auto;">
       <table>
         <thead>
-          <tr><th>Time</th><th>Signal</th><th>Setup</th><th>Spot Pattern</th><th>Contract</th><th>Qty</th><th>Entry</th><th>SL</th><th>Target</th><th>Exit</th><th>Status</th><th>P&amp;L</th></tr>
+          <tr><th>Time</th><th>Signal</th><th>Setup</th><th>Spot Pattern</th><th>Sentiment</th><th>Contract</th><th>Qty</th><th>Entry</th><th>SL</th><th>Target</th><th>Exit</th><th>Status</th><th>P&amp;L</th></tr>
         </thead>
         <tbody id="tradesBody"></tbody>
       </table>
@@ -368,6 +368,7 @@
           <td><strong>${t.signal_type}</strong></td>
           <td>${t.setup_reason || '--'}</td>
           <td><span class="badge bg-blue">${t.spot_pattern || 'NONE'}</span></td>
+          <td><span class="badge ${t.market_sentiment === 'BULLISH' ? 'bg-green' : (t.market_sentiment === 'BEARISH' ? 'bg-red' : 'bg-blue')}">${t.market_sentiment || 'NEUTRAL'}</span></td>
           <td>${t.strike} ${t.option_type}</td>
           <td>${t.qty}</td>
           <td>${t.entry_price.toFixed(2)}</td>
@@ -377,7 +378,7 @@
           <td>${t.status}${t.exit_reason ? ' ('+t.exit_reason+')' : ''}</td>
           <td style="color:${t.pnl >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:700;">₹${t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(2)}</td>
         </tr>
-      `).join('') || '<tr><td colspan="12" style="color:var(--muted)">No paper trades yet today</td></tr>';
+      `).join('') || '<tr><td colspan="13" style="color:var(--muted)">No paper trades yet today</td></tr>';
 
       document.getElementById('logsBox').innerHTML = d.logs.map(l =>
         `<div>[${l.ts}] <strong>${l.level}</strong>: ${l.message}</div>`

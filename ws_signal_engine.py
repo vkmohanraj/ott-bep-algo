@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 import websockets
 from levels_engine import get_headers
-from spot_candle_patterns import classify_spot_3m
+from spot_candle_patterns import classify_spot_3m, classify_market_sentiment
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -243,6 +243,11 @@ class SignalEngine:
             self.levels["today_erz_pe_iv"] = float(round(max(10.0, float(self.levels["erz_pe_strike"]) - live_fut)))
         self.levels["straddle_mid"] = round((atm_ce + atm_pe) / 2.0, 2)
         self.levels["live_straddle_sum"] = round(atm_ce + atm_pe, 2)
+        tz_hi_tmp, tz_lo_tmp = float(self.levels.get("tz_high") or 0), float(self.levels.get("tz_low") or 0)
+        market_sentiment = classify_market_sentiment(
+            spot, live_fut, atm_strike, tz_hi_tmp, tz_lo_tmp, atm_ce, atm_pe, self.hist_candles.get("NIFTY_SPOT")
+        )
+        self.levels["market_sentiment"] = market_sentiment
 
         qty = int(self.cfg.get("lot_size", 65)) * int(self.cfg.get("lots", 1))
         ep_hist, ec_hist = list(self.hist_candles["ERZ_PE"]), list(self.hist_candles["ERZ_CE"])
@@ -336,7 +341,7 @@ class SignalEngine:
             if tz_pe_bounce:
                 self._tz_dn_retest = False
             spot_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
-            self.trader.log_event("SIGNAL", f"BUY PE! {reason} | Spot {spot:.2f} ({spot_pat}) | ERZ PE {erz_pe:.2f}")
+            self.trader.log_event("SIGNAL", f"BUY PE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ PE {erz_pe:.2f}")
             exec_leg = self._resolve_live_exec_leg("PE", spot)
             exec_ltp = exec_leg["ltp"]
             trade = self.trader.open_trade(
@@ -347,6 +352,7 @@ class SignalEngine:
                     "entry_spot": spot,
                     "entry_synth_fut": live_fut,
                     "entry_straddle_sum": round(atm_ce + atm_pe, 2),
+                    "market_sentiment": market_sentiment,
                 },
             )
             if self.notifier:
@@ -363,7 +369,7 @@ class SignalEngine:
             if tz_ce_bounce:
                 self._tz_up_retest = False
             spot_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
-            self.trader.log_event("SIGNAL", f"BUY CE! {reason} | Spot {spot:.2f} ({spot_pat}) | ERZ CE {erz_ce:.2f}")
+            self.trader.log_event("SIGNAL", f"BUY CE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ CE {erz_ce:.2f}")
             exec_leg = self._resolve_live_exec_leg("CE", spot)
             exec_ltp = exec_leg["ltp"]
             trade = self.trader.open_trade(
@@ -374,6 +380,7 @@ class SignalEngine:
                     "entry_spot": spot,
                     "entry_synth_fut": live_fut,
                     "entry_straddle_sum": round(atm_ce + atm_pe, 2),
+                    "market_sentiment": market_sentiment,
                 },
             )
             if self.notifier:

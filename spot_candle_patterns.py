@@ -52,3 +52,45 @@ def classify_spot_3m(candles) -> str:
         return "DOJI_CHOP"
 
     return "BULL_BAR" if bull1 else ("BEAR_BAR" if bear1 else "NONE")
+
+def classify_market_sentiment(
+    spot: float,
+    live_fut: float,
+    atm_strike: float,
+    tz_hi: float,
+    tz_lo: float,
+    atm_ce: float,
+    atm_pe: float,
+    candles=None,
+) -> str:
+    """Composite intraday market sentiment: BULLISH, BEARISH, or NEUTRAL."""
+    score = 0
+    if tz_hi > 0 and spot > tz_hi:
+        score += 1
+    elif tz_lo > 0 and spot < tz_lo:
+        score -= 1
+
+    if atm_strike > 0:
+        if spot > atm_strike and atm_ce > atm_pe:
+            score += 1
+        elif spot < atm_strike and atm_pe > atm_ce:
+            score -= 1
+
+    if live_fut > spot + 2.0:
+        score += 1
+    elif live_fut < spot - 2.0:
+        score -= 1
+
+    bars = list(candles or [])
+    if bars:
+        last = bars[-1]
+        if float(last.close) > float(last.open):
+            score += 1
+        elif float(last.close) < float(last.open):
+            score -= 1
+
+    if score >= 2:
+        return "BULLISH"
+    if score <= -2:
+        return "BEARISH"
+    return "NEUTRAL"
