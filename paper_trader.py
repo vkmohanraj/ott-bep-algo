@@ -10,6 +10,27 @@ class PaperTrader:
         self.cfg = cfg
         self.db_path = cfg["db_path"]
         self.notifier = notifier
+        self._ensure_telemetry_cols()
+
+    def _ensure_telemetry_cols(self):
+        conn = self._conn()
+        for col_def in (
+            "setup_reason TEXT DEFAULT ''",
+            "spot_pattern TEXT DEFAULT 'NONE'",
+            "entry_spot REAL DEFAULT 0.0",
+            "entry_synth_fut REAL DEFAULT 0.0",
+            "entry_straddle_sum REAL DEFAULT 0.0",
+            "secs_since_last_exit INTEGER DEFAULT -1",
+            "last_exit_reason TEXT DEFAULT 'NONE'",
+            "mfe_pts REAL DEFAULT 0.0",
+            "mae_pts REAL DEFAULT 0.0",
+        ):
+            try:
+                conn.execute(f"ALTER TABLE paper_trades ADD COLUMN {col_def}")
+            except sqlite3.OperationalError:
+                pass
+        conn.commit()
+        conn.close()
 
     def _conn(self):
         conn = sqlite3.connect(self.db_path)
@@ -61,7 +82,7 @@ class PaperTrader:
         conn.close()
         return [dict(r) for r in rows]
 
-    def open_trade(self, signal_type: str, option_type: str, strike: int, security_id: str, ltp: float, custom_sl: float = None):
+    def open_trade(self, signal_type: str, option_type: str, strike: int, security_id: str, ltp: float, custom_sl: float = None, meta: dict = None):
         if ltp <= 0 or self.get_open_trade():
             return None
         if len(self.get_today_trades()) >= int(self.cfg.get("max_trades_per_day", 2)):
@@ -80,15 +101,37 @@ class PaperTrader:
         now_str = datetime.now(IST).strftime("%H:%M:%S")
         today = datetime.now(IST).strftime("%Y-%m-%d")
 
+        meta = meta or {}
         conn = self._conn()
+        last_closed = conn.execute(
+            "SELECT exit_time, exit_reason FROM paper_trades WHERE trade_date = ? AND status = 'CLOSED' ORDER BY id DESC LIMIT 1",
+            (today,),
+        ).fetchone()
+        secs_since_exit = -1
+        last_exit_reason = "NONE"
+        if last_closed and last_closed["exit_time"]:
+            last_exit_reason = last_closed["exit_reason"] or "NONE"
+            try:
+                t_prev = datetime.strptime(f"{today} {last_closed['exit_time']}", "%Y-%m-%d %H:%M:%S")
+                t_now = datetime.strptime(f"{today} {now_str}", "%Y-%m-%d %H:%M:%S")
+                secs_since_exit = max(0, int((t_now - t_prev).total_seconds()))
+            except Exception:
+                secs_since_exit = -1
+
+        setup_reason = str(meta.get("setup_reason") or "")
+        spot_pattern = str(meta.get("spot_pattern") or "NONE")
+        entry_spot = float(meta.get("entry_spot") or 0.0)
+        entry_synth_fut = float(meta.get("entry_synth_fut") or 0.0)
+        entry_straddle_sum = float(meta.get("entry_straddle_sum") or 0.0)
+
         conn.execute(
-            "INSERT INTO paper_trades (trade_date, signal_type, option_type, strike, security_id, qty, entry_time, entry_price, sl_price, target_price, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')",
-            (today, signal_type, option_type, strike, security_id, qty, now_str, ltp, sl_price, target_price),
+            "INSERT INTO paper_trades (trade_date, signal_type, option_type, strike, security_id, qty, entry_time, entry_price, sl_price, target_price, status, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_last_exit, last_exit_reason, mfe_pts, mae_pts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, 0.0, 0.0)",
+            (today, signal_type, option_type, strike, security_id, qty, now_str, ltp, sl_price, target_price, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_exit, last_exit_reason),
         )
         conn.commit()
         conn.close()
 
-        self.log_event("TRADE", f"PAPER BUY {strike} {option_type} @ {ltp:.2f} | SL {sl_price:.2f} | TGT {target_price:.2f}")
+        self.log_event("TRADE", f"PAPER BUY {strike} {option_type} @ {ltp:.2f} | SL {sl_price:.2f} | TGT {target_price:.2f} | Setup={setup_reason} | SpotPat={spot_pattern} | GapExit={secs_since_exit}s({last_exit_reason})")
         return self.get_open_trade()
 
     def on_tick(self, prices: dict):
@@ -101,6 +144,18 @@ class PaperTrader:
         if datetime.now(IST).strftime("%H:%M") >= self.cfg.get("squareoff_time", "15:15"):
             self.close_trade(trade["id"], ltp, "EOD_SQUAREOFF")
             return
+
+        fav_pts = round(max(0.0, ltp - trade["entry_price"]), 2)
+        adv_pts = round(max(0.0, trade["entry_price"] - ltp), 2)
+        cur_mfe = float(trade.get("mfe_pts") or 0.0)
+        cur_mae = float(trade.get("mae_pts") or 0.0)
+        if fav_pts > cur_mfe or adv_pts > cur_mae:
+            new_mfe = max(cur_mfe, fav_pts)
+            new_mae = max(cur_mae, adv_pts)
+            conn = self._conn()
+            conn.execute("UPDATE paper_trades SET mfe_pts = ?, mae_pts = ? WHERE id = ?", (new_mfe, new_mae, trade["id"]))
+            conn.commit()
+            conn.close()
 
         be_trig = float(self.cfg.get("breakeven_trigger_points", 15.0))
         if not trade["breakeven_moved"] and (ltp - trade["entry_price"]) >= be_trig:

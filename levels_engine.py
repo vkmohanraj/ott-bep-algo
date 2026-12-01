@@ -97,6 +97,21 @@ def init_db(db_path: str):
             cur.execute(f"ALTER TABLE daily_levels ADD COLUMN {col_def}")
         except sqlite3.OperationalError:
             pass
+    for col_def in (
+        "setup_reason TEXT DEFAULT ''",
+        "spot_pattern TEXT DEFAULT 'NONE'",
+        "entry_spot REAL DEFAULT 0.0",
+        "entry_synth_fut REAL DEFAULT 0.0",
+        "entry_straddle_sum REAL DEFAULT 0.0",
+        "secs_since_last_exit INTEGER DEFAULT -1",
+        "last_exit_reason TEXT DEFAULT 'NONE'",
+        "mfe_pts REAL DEFAULT 0.0",
+        "mae_pts REAL DEFAULT 0.0",
+    ):
+        try:
+            cur.execute(f"ALTER TABLE paper_trades ADD COLUMN {col_def}")
+        except sqlite3.OperationalError:
+            pass
     conn.commit()
     conn.close()
 

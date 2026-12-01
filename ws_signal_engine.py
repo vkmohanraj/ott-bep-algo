@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 import websockets
 from levels_engine import get_headers
+from spot_candle_patterns import classify_spot_3m
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -327,10 +328,20 @@ class SignalEngine:
             else: self._tz_dn_traded = True
             if tz_pe_bounce:
                 self._tz_dn_retest = False
-            self.trader.log_event("SIGNAL", f"BUY PE! {reason} | Spot {spot:.2f} | ERZ PE {erz_pe:.2f}")
+            spot_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
+            self.trader.log_event("SIGNAL", f"BUY PE! {reason} | Spot {spot:.2f} ({spot_pat}) | ERZ PE {erz_pe:.2f}")
             exec_leg = self._resolve_live_exec_leg("PE", spot)
             exec_ltp = exec_leg["ltp"]
-            trade = self.trader.open_trade("BUY PE", "PE", exec_leg["strike"], exec_leg["security_id"], exec_ltp)
+            trade = self.trader.open_trade(
+                "BUY PE", "PE", exec_leg["strike"], exec_leg["security_id"], exec_ltp,
+                meta={
+                    "setup_reason": reason,
+                    "spot_pattern": spot_pat,
+                    "entry_spot": spot,
+                    "entry_synth_fut": live_fut,
+                    "entry_straddle_sum": round(atm_ce + atm_pe, 2),
+                },
+            )
             if self.notifier:
                 sl_p = trade["sl_price"] if trade else round(max(1.0, exec_ltp - float(self.cfg.get("sl_points", 20.0))), 2)
                 tgt_p = trade["target_price"] if trade else round(exec_ltp + float(self.cfg.get("target_points", 60.0)), 2)
@@ -344,10 +355,20 @@ class SignalEngine:
             else: self._tz_up_traded = True
             if tz_ce_bounce:
                 self._tz_up_retest = False
-            self.trader.log_event("SIGNAL", f"BUY CE! {reason} | Spot {spot:.2f} | ERZ CE {erz_ce:.2f}")
+            spot_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
+            self.trader.log_event("SIGNAL", f"BUY CE! {reason} | Spot {spot:.2f} ({spot_pat}) | ERZ CE {erz_ce:.2f}")
             exec_leg = self._resolve_live_exec_leg("CE", spot)
             exec_ltp = exec_leg["ltp"]
-            trade = self.trader.open_trade("BUY CE", "CE", exec_leg["strike"], exec_leg["security_id"], exec_ltp)
+            trade = self.trader.open_trade(
+                "BUY CE", "CE", exec_leg["strike"], exec_leg["security_id"], exec_ltp,
+                meta={
+                    "setup_reason": reason,
+                    "spot_pattern": spot_pat,
+                    "entry_spot": spot,
+                    "entry_synth_fut": live_fut,
+                    "entry_straddle_sum": round(atm_ce + atm_pe, 2),
+                },
+            )
             if self.notifier:
                 sl_p = trade["sl_price"] if trade else round(max(1.0, exec_ltp - float(self.cfg.get("sl_points", 20.0))), 2)
                 tgt_p = trade["target_price"] if trade else round(exec_ltp + float(self.cfg.get("target_points", 60.0)), 2)
