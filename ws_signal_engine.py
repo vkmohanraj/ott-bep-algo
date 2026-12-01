@@ -271,13 +271,20 @@ class SignalEngine:
         tz_ce_bounce = getattr(self, "_tz_up_retest", False) and tz_hi > 0 and spot > tz_hi and live_fut > tz_hi
 
         bep_hi, bep_lo = float(self.levels.get("bep_upper") or 0), float(self.levels.get("bep_lower") or 0)
+        if getattr(self, "_bep_hi_rev_traded", False) and bep_hi > 0 and spot < (bep_hi - 60.0):
+            self._bep_hi_rev_traded = False
+            self._bep_hi_touched = False
+        if getattr(self, "_bep_lo_rev_traded", False) and bep_lo > 0 and spot > (bep_lo + 60.0):
+            self._bep_lo_rev_traded = False
+            self._bep_lo_touched = False
+
         if bep_hi > 0 and spot >= (bep_hi - 15.0):
             self._bep_hi_touched = True
         if bep_lo > 0 and spot <= (bep_lo + 15.0):
             self._bep_lo_touched = True
 
-        bep_hi_rev = getattr(self, "_bep_hi_touched", False) and (not getattr(self, "_bep_hi_rev_traded", False)) and bep_hi > 0 and spot < (bep_hi - 20.0) and live_fut < spot
-        bep_lo_rev = getattr(self, "_bep_lo_touched", False) and (not getattr(self, "_bep_lo_rev_traded", False)) and bep_lo > 0 and spot > (bep_lo + 20.0) and live_fut > spot
+        bep_hi_rev = getattr(self, "_bep_hi_touched", False) and (not getattr(self, "_bep_hi_rev_traded", False)) and bep_hi > 0 and spot < (bep_hi - 20.0) and live_fut <= (spot + 10.0)
+        bep_lo_rev = getattr(self, "_bep_lo_touched", False) and (not getattr(self, "_bep_lo_rev_traded", False)) and bep_lo > 0 and spot > (bep_lo + 20.0) and live_fut >= (spot - 10.0)
 
         # 3-minute ATM CE/PE option-chart reversals (H/L BEP, Common ATM Mid, Straddle Sum, Prev H/L)
         bep_pts = float(self.levels.get("bep_points") or 0)
