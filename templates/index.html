@@ -112,6 +112,11 @@
   </div>
 
   <div class="card" style="margin-bottom:14px;">
+    <div class="label" style="margin-bottom:6px;">OPTION CHAIN OI &amp; PCR FLOW (60S LIVE)</div>
+    <div id="oiBox" style="display:flex;flex-wrap:wrap;gap:14px;font-size:13px;">Waiting for Option Chain OI snapshot...</div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px;">
     <div class="label" style="margin-bottom:8px;">PAPER TRADES (TODAY)</div>
     <div style="overflow-x:auto;">
       <table>
@@ -361,6 +366,23 @@
       document.getElementById('wzrBox').innerHTML =
         legRow(`${L.wzr_ce_strike} CE`, P.WZR_CE, L.wzr_ce_iv, `Wide Band: 500`) +
         legRow(`${L.wzr_pe_strike} PE`, P.WZR_PE, L.wzr_pe_iv, `Wide Band: 500`);
+    const oiEl = document.getElementById('oiBox');
+    if (oiEl && d.levels) {
+      const pcr = Number(d.levels.oi_pcr || 0).toFixed(2);
+      const cpcr = Number(d.levels.oi_chg_pcr || 0).toFixed(2);
+      const tr = d.levels.oi_pcr_trend || 'FLAT';
+      const cw = d.levels.oi_call_wall || '-';
+      const pw = d.levels.oi_put_wall || '-';
+      const mp = d.levels.oi_max_pain || '-';
+      const trCol = tr === 'FALLING_BEAR' ? '#f87171' : (tr === 'UNWINDING_UP' ? '#34d399' : '#94a3b8');
+      oiEl.innerHTML = `
+        <span>Overall PCR: <b>${pcr}</b></span>
+        <span>Chg-OI PCR: <b>${cpcr}</b> (<b style="color:${trCol}">${tr}</b>)</span>
+        <span>Call Wall (Res): <b style="color:#f87171">${cw}</b></span>
+        <span>Put Wall (Sup): <b style="color:#34d399">${pw}</b></span>
+        <span>Max Pain: <b>${mp}</b></span>
+      `;
+    }
 
       document.getElementById('tradesBody').innerHTML = d.trades.map(t => `
         <tr>

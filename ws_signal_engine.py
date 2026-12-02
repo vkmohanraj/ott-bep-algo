@@ -215,6 +215,88 @@ class SignalEngine:
 
         return {"strike": fallback_leg["strike"], "security_id": fallback_leg["security_id"], "ltp": fallback_ltp}
 
+    def _poll_option_chain_oi(self, force: bool = False):
+        now_ts = datetime.now(IST).timestamp()
+        if not force and (now_ts - getattr(self, "_last_oi_poll_ts", 0.0)) < 60.0:
+            return
+        self._last_oi_poll_ts = now_ts
+        try:
+            headers = get_headers(self.cfg)
+            r = requests.post(
+                "https://api.dhan.co/v2/optionchain",
+                headers=headers,
+                json={"UnderlyingScrip": 13, "UnderlyingSeg": "IDX_I", "Expiry": self.levels["expiry"]},
+                timeout=6,
+            )
+            if r.status_code != 200:
+                return
+            oc = r.json().get("data", {}).get("oc", {})
+            if not oc:
+                return
+            tot_ce_oi = tot_pe_oi = 0
+            chg_ce_oi = chg_pe_oi = 0
+            max_ce_oi = (-1, 0)
+            max_pe_oi = (-1, 0)
+            strikes_oi = {}
+            for k, legs in oc.items():
+                st = int(round(float(k)))
+                ce = legs.get("ce") or {}
+                pe = legs.get("pe") or {}
+                c_oi = int(ce.get("oi") or 0)
+                p_oi = int(pe.get("oi") or 0)
+                c_prev = int(ce.get("previous_oi") or 0)
+                p_prev = int(pe.get("previous_oi") or 0)
+                tot_ce_oi += c_oi
+                tot_pe_oi += p_oi
+                chg_ce_oi += (c_oi - c_prev) if c_prev > 0 else 0
+                chg_pe_oi += (p_oi - p_prev) if p_prev > 0 else 0
+                if c_oi > max_ce_oi[0]:
+                    max_ce_oi = (c_oi, st)
+                if p_oi > max_pe_oi[0]:
+                    max_pe_oi = (p_oi, st)
+                strikes_oi[st] = (c_oi, p_oi)
+
+            pcr = round(tot_pe_oi / tot_ce_oi, 2) if tot_ce_oi > 0 else 0.0
+            chg_pcr = round(chg_pe_oi / chg_ce_oi, 2) if chg_ce_oi > 0 else 0.0
+
+            # Track 5-sample (~5m) Change-in-OI PCR slope
+            hist = getattr(self, "_chg_pcr_hist", [])
+            hist.append(chg_pcr)
+            if len(hist) > 6:
+                hist = hist[-6:]
+            self._chg_pcr_hist = hist
+            if len(hist) >= 3:
+                diff = round(hist[-1] - hist[0], 3)
+                pcr_trend = "UNWINDING_UP" if diff >= 0.03 else ("FALLING_BEAR" if diff <= -0.03 else "FLAT")
+            else:
+                pcr_trend = "FLAT"
+
+            # Compute Max Pain across active strikes
+            best_pain = None
+            max_pain_strike = int(self.levels.get("atm_strike") or 0)
+            sorted_st = sorted(strikes_oi.keys())
+            for cand in sorted_st:
+                pain = 0
+                for st, (c_oi, p_oi) in strikes_oi.items():
+                    if cand > st:
+                        pain += (cand - st) * c_oi
+                    elif cand < st:
+                        pain += (st - cand) * p_oi
+                if best_pain is None or pain < best_pain:
+                    best_pain = pain
+                    max_pain_strike = cand
+
+            self.levels["oi_pcr"] = pcr
+            self.levels["oi_chg_pcr"] = chg_pcr
+            self.levels["oi_pcr_trend"] = pcr_trend
+            self.levels["oi_call_wall"] = max_ce_oi[1]
+            self.levels["oi_put_wall"] = max_pe_oi[1]
+            self.levels["oi_max_pain"] = max_pain_strike
+            self.levels["oi_ce_chg_cr"] = round(chg_ce_oi / 1e7, 2)
+            self.levels["oi_pe_chg_cr"] = round(chg_pe_oi / 1e7, 2)
+        except Exception:
+            pass
+
     def evaluate_strategy(self):
         import threading
         spot = self.prices.get("NIFTY_SPOT", 0.0)
@@ -248,6 +330,8 @@ class SignalEngine:
             spot, live_fut, atm_strike, tz_hi_tmp, tz_lo_tmp, atm_ce, atm_pe, self.hist_candles.get("NIFTY_SPOT")
         )
         self.levels["market_sentiment"] = market_sentiment
+        if (datetime.now(IST).timestamp() - getattr(self, "_last_oi_poll_ts", 0.0)) >= 60.0:
+            threading.Thread(target=self._poll_option_chain_oi, daemon=True).start()
 
         qty = int(self.cfg.get("lot_size", 65)) * int(self.cfg.get("lots", 1))
         ep_hist, ec_hist = list(self.hist_candles["ERZ_PE"]), list(self.hist_candles["ERZ_CE"])
@@ -389,6 +473,10 @@ class SignalEngine:
                     "entry_synth_fut": live_fut,
                     "entry_straddle_sum": round(atm_ce + atm_pe, 2),
                     "market_sentiment": market_sentiment,
+                    "entry_pcr": float(self.levels.get("oi_pcr") or 0.0),
+                    "entry_chg_pcr": float(self.levels.get("oi_chg_pcr") or 0.0),
+                    "entry_pcr_trend": str(self.levels.get("oi_pcr_trend") or "FLAT"),
+                    "entry_max_pain": int(self.levels.get("oi_max_pain") or 0),
                 },
             )
             if self.notifier:
@@ -417,6 +505,10 @@ class SignalEngine:
                     "entry_synth_fut": live_fut,
                     "entry_straddle_sum": round(atm_ce + atm_pe, 2),
                     "market_sentiment": market_sentiment,
+                    "entry_pcr": float(self.levels.get("oi_pcr") or 0.0),
+                    "entry_chg_pcr": float(self.levels.get("oi_chg_pcr") or 0.0),
+                    "entry_pcr_trend": str(self.levels.get("oi_pcr_trend") or "FLAT"),
+                    "entry_max_pain": int(self.levels.get("oi_max_pain") or 0),
                 },
             )
             if self.notifier:

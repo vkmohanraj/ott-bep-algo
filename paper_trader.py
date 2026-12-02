@@ -25,6 +25,10 @@ class PaperTrader:
             "mfe_pts REAL DEFAULT 0.0",
             "mae_pts REAL DEFAULT 0.0",
             "market_sentiment TEXT DEFAULT 'NEUTRAL'",
+            "entry_pcr REAL DEFAULT 0.0",
+            "entry_chg_pcr REAL DEFAULT 0.0",
+            "entry_pcr_trend TEXT DEFAULT 'FLAT'",
+            "entry_max_pain INTEGER DEFAULT 0",
         ):
             try:
                 conn.execute(f"ALTER TABLE paper_trades ADD COLUMN {col_def}")
@@ -125,10 +129,14 @@ class PaperTrader:
         entry_synth_fut = float(meta.get("entry_synth_fut") or 0.0)
         entry_straddle_sum = float(meta.get("entry_straddle_sum") or 0.0)
         market_sentiment = str(meta.get("market_sentiment") or "NEUTRAL")
+        entry_pcr = float(meta.get("entry_pcr") or 0.0)
+        entry_chg_pcr = float(meta.get("entry_chg_pcr") or 0.0)
+        entry_pcr_trend = str(meta.get("entry_pcr_trend") or "FLAT")
+        entry_max_pain = int(meta.get("entry_max_pain") or 0)
 
         conn.execute(
-            "INSERT INTO paper_trades (trade_date, signal_type, option_type, strike, security_id, qty, entry_time, entry_price, sl_price, target_price, status, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_last_exit, last_exit_reason, mfe_pts, mae_pts, market_sentiment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, 0.0, 0.0, ?)",
-            (today, signal_type, option_type, strike, security_id, qty, now_str, ltp, sl_price, target_price, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_exit, last_exit_reason, market_sentiment),
+            "INSERT INTO paper_trades (trade_date, signal_type, option_type, strike, security_id, qty, entry_time, entry_price, sl_price, target_price, status, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_last_exit, last_exit_reason, mfe_pts, mae_pts, market_sentiment, entry_pcr, entry_chg_pcr, entry_pcr_trend, entry_max_pain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, 0.0, 0.0, ?, ?, ?, ?, ?)",
+            (today, signal_type, option_type, strike, security_id, qty, now_str, ltp, sl_price, target_price, setup_reason, spot_pattern, entry_spot, entry_synth_fut, entry_straddle_sum, secs_since_exit, last_exit_reason, market_sentiment, entry_pcr, entry_chg_pcr, entry_pcr_trend, entry_max_pain),
         )
         conn.commit()
         conn.close()
@@ -151,16 +159,16 @@ class PaperTrader:
         adv_pts = round(max(0.0, trade["entry_price"] - ltp), 2)
         cur_mfe = float(trade.get("mfe_pts") or 0.0)
         cur_mae = float(trade.get("mae_pts") or 0.0)
+        new_mfe = max(cur_mfe, fav_pts)
+        new_mae = max(cur_mae, adv_pts)
         if fav_pts > cur_mfe or adv_pts > cur_mae:
-            new_mfe = max(cur_mfe, fav_pts)
-            new_mae = max(cur_mae, adv_pts)
             conn = self._conn()
             conn.execute("UPDATE paper_trades SET mfe_pts = ?, mae_pts = ? WHERE id = ?", (new_mfe, new_mae, trade["id"]))
             conn.commit()
             conn.close()
 
         be_trig = float(self.cfg.get("breakeven_trigger_points", 15.0))
-        if not trade["breakeven_moved"] and (ltp - trade["entry_price"]) >= be_trig:
+        if not trade["breakeven_moved"] and max(new_mfe, ltp - trade["entry_price"]) >= be_trig:
             conn = self._conn()
             conn.execute("UPDATE paper_trades SET sl_price = ?, breakeven_moved = 1 WHERE id = ?", (trade["entry_price"], trade["id"]))
             conn.commit()
