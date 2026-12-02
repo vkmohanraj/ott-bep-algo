@@ -496,41 +496,42 @@ class SignalEngine:
                 base_dt = datetime.now(IST)
                 for back_days in range(1, 6):
                     prev_str = (base_dt - timedelta(days=back_days)).strftime("%Y-%m-%d")
-                    r_prev = requests.post(
-                        "https://api.dhan.co/v2/charts/intraday",
-                        headers=headers,
-                        json={
-                            "securityId": str(info["security_id"]),
-                            "exchangeSegment": info["segment"],
-                            "instrument": "INDEX" if info["segment"] == "IDX_I" else "OPTIDX",
-                            "interval": "3",
-                            "oi": False,
-                            "fromDate": f"{prev_str} 09:15:00",
-                            "toDate": f"{prev_str} 15:30:00",
-                        },
-                        timeout=4,
-                    )
-                    if r_prev.status_code == 200:
-                        dp = r_prev.json()
-                        ts_p = dp.get("timestamp") or []
-                        op_p, hi_p = dp.get("open") or [], dp.get("high") or []
-                        lo_p, cl_p = dp.get("low") or [], dp.get("close") or []
-                        prev_bars = {}
-                        for i in range(min(len(ts_p), len(op_p), len(hi_p), len(lo_p), len(cl_p))):
-                            if None in (op_p[i], hi_p[i], lo_p[i], cl_p[i]):
-                                continue
-                            o, h, l, c = float(op_p[i]), float(hi_p[i]), float(lo_p[i]), float(cl_p[i])
-                            if min(o, h, l, c) <= 0:
-                                continue
-                            hm = datetime.fromtimestamp(int(ts_p[i]), tz=IST).strftime("%H:%M")
-                            if not ("15:15" <= hm <= "15:30"):
-                                continue
-                            t = int(ts_p[i]) + 19800
-                            prev_bars[t] = {"time": t, "open": o, "high": h, "low": l, "close": c}
-                        if prev_bars:
-                            out_prev = [prev_bars[k] for k in sorted(prev_bars.keys())][-5:]
-                            self._candle_cache[pre_key] = (now_ts, out_prev)
-                            return out_prev
+                    for iv, take_n in (("3", 5), ("5", 3)):
+                        r_prev = requests.post(
+                            "https://api.dhan.co/v2/charts/intraday",
+                            headers=headers,
+                            json={
+                                "securityId": str(info["security_id"]),
+                                "exchangeSegment": info["segment"],
+                                "instrument": "INDEX" if info["segment"] == "IDX_I" else "OPTIDX",
+                                "interval": iv,
+                                "oi": False,
+                                "fromDate": f"{prev_str} 09:15:00",
+                                "toDate": f"{prev_str} 15:30:00",
+                            },
+                            timeout=4,
+                        )
+                        if r_prev.status_code == 200:
+                            dp = r_prev.json()
+                            ts_p = dp.get("timestamp") or []
+                            op_p, hi_p = dp.get("open") or [], dp.get("high") or []
+                            lo_p, cl_p = dp.get("low") or [], dp.get("close") or []
+                            prev_bars = {}
+                            for i in range(min(len(ts_p), len(op_p), len(hi_p), len(lo_p), len(cl_p))):
+                                if None in (op_p[i], hi_p[i], lo_p[i], cl_p[i]):
+                                    continue
+                                o, h, l, c = float(op_p[i]), float(hi_p[i]), float(lo_p[i]), float(cl_p[i])
+                                if min(o, h, l, c) <= 0:
+                                    continue
+                                hm = datetime.fromtimestamp(int(ts_p[i]), tz=IST).strftime("%H:%M")
+                                if not ("15:15" <= hm <= "15:30"):
+                                    continue
+                                t = int(ts_p[i]) + 19800
+                                prev_bars[t] = {"time": t, "open": o, "high": h, "low": l, "close": c}
+                            if prev_bars:
+                                out_prev = [prev_bars[k] for k in sorted(prev_bars.keys())][-take_n:]
+                                self._candle_cache[pre_key] = (now_ts, out_prev)
+                                return out_prev
             except Exception:
                 pass
         return [merged[k] for k in sorted(merged.keys())]
