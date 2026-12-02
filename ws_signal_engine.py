@@ -329,18 +329,54 @@ class SignalEngine:
                     opt_pe_rej_rev = True
                     self._last_ap_rev_id = id(ap_c)
 
+        spot_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
+        wzr_ce = float(self.levels.get("wzr_ce_strike") or 0)
+        wzr_pe = float(self.levels.get("wzr_pe_strike") or 0)
+
+        if getattr(self, "_wzr_lo_rev_traded", False) and wzr_ce > 0 and spot > (wzr_ce + 60.0):
+            self._wzr_lo_rev_traded = False
+            self._wzr_lo_touched = False
+        if getattr(self, "_wzr_hi_rev_traded", False) and wzr_pe > 0 and spot < (wzr_pe - 60.0):
+            self._wzr_hi_rev_traded = False
+            self._wzr_hi_touched = False
+
+        if wzr_ce > 0 and spot <= (wzr_ce + 15.0):
+            self._wzr_lo_touched = True
+        if wzr_pe > 0 and spot >= (wzr_pe - 15.0):
+            self._wzr_hi_touched = True
+
+        wzr_lo_rev = (
+            getattr(self, "_wzr_lo_touched", False)
+            and (not getattr(self, "_wzr_lo_rev_traded", False))
+            and wzr_ce > 0
+            and wzr_ce < spot <= (wzr_ce + 45.0)
+            and spot_pat in ("BULL_MARUBOZU", "BULL_ENGULF", "HAMMER")
+            and live_fut > (spot + 10.0)
+        )
+        wzr_hi_rev = (
+            getattr(self, "_wzr_hi_touched", False)
+            and (not getattr(self, "_wzr_hi_rev_traded", False))
+            and wzr_pe > 0
+            and (wzr_pe - 45.0) <= spot < wzr_pe
+            and spot_pat in ("BEAR_MARUBOZU", "BEAR_ENGULF", "SHOOTING_STAR")
+            and live_fut < (spot - 10.0)
+        )
+
+        wzr_lo_floor_mute = (wzr_ce > 0 and wzr_ce <= spot <= (wzr_ce + 25.0))
+        wzr_hi_ceil_mute = (wzr_pe > 0 and (wzr_pe - 25.0) <= spot <= wzr_pe)
+
         pe_erz_break = (pe_combo > 0 and erz_pe > pe_combo and live_fut < atm_strike and (tz_lo <= 0 or spot < tz_lo))
         ce_erz_break = (ce_combo > 0 and erz_ce > ce_combo and live_fut > atm_strike and (tz_hi <= 0 or spot > tz_hi))
 
-        if in_window and not open_trade and cooldown_ok and (self.upper_bep_absorbed or pe_erz_break or tz_pe_break or tz_pe_bounce or bep_hi_rev or opt_pe_sup_rev or opt_ce_rej_rev) and self.pe_state != "TRIGGERED":
-            reason = "Straddle Sum Rejection" if opt_ce_rej_rev else ("ATM PE Support Reversal" if opt_pe_sup_rev else ("BEP High Reversal" if bep_hi_rev else ("TZ Retest Breakdown" if tz_pe_bounce else ("TZ Breakdown" if tz_pe_break else ("3m ORB Breakdown" if self.upper_bep_absorbed else "ERZ PE Breakout")))))
+        if in_window and not open_trade and cooldown_ok and (not wzr_lo_floor_mute) and (self.upper_bep_absorbed or pe_erz_break or tz_pe_break or tz_pe_bounce or bep_hi_rev or wzr_hi_rev or opt_pe_sup_rev or opt_ce_rej_rev) and self.pe_state != "TRIGGERED":
+            reason = "WZR Resistance Reversal" if wzr_hi_rev else ("Straddle Sum Rejection" if opt_ce_rej_rev else ("ATM PE Support Reversal" if opt_pe_sup_rev else ("BEP High Reversal" if bep_hi_rev else ("TZ Retest Breakdown" if tz_pe_bounce else ("TZ Breakdown" if tz_pe_break else ("3m ORB Breakdown" if self.upper_bep_absorbed else "ERZ PE Breakout"))))))
             pe_brk = round(ep_hist[-1].high, 2) if ep_hist else erz_pe
             self.pe_state, self.upper_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY PE"
-            if bep_hi_rev: self._bep_hi_rev_traded = True
+            if wzr_hi_rev: self._wzr_hi_rev_traded = True
+            elif bep_hi_rev: self._bep_hi_rev_traded = True
             else: self._tz_dn_traded = True
             if tz_pe_bounce:
                 self._tz_dn_retest = False
-            spot_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
             self.trader.log_event("SIGNAL", f"BUY PE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ PE {erz_pe:.2f}")
             exec_leg = self._resolve_live_exec_leg("PE", spot)
             exec_ltp = exec_leg["ltp"]
@@ -360,15 +396,15 @@ class SignalEngine:
                 tgt_p = trade["target_price"] if trade else round(exec_ltp + float(self.cfg.get("target_points", 60.0)), 2)
                 self.notifier.alert_signal("BUY PE", exec_leg["strike"], "PE", exec_ltp, sl_p, tgt_p, qty, self.levels["erz_pe_strike"], erz_pe, pe_brk, spot, bool(trade))
 
-        if in_window and not open_trade and cooldown_ok and (self.lower_bep_absorbed or ce_erz_break or tz_ce_break or tz_ce_bounce or bep_lo_rev or opt_ce_sup_rev or opt_pe_rej_rev) and self.ce_state != "TRIGGERED":
-            reason = "Straddle Sum Rejection" if opt_pe_rej_rev else ("ATM CE Support Reversal" if opt_ce_sup_rev else ("BEP Low Reversal" if bep_lo_rev else ("TZ Retest Breakout" if tz_ce_bounce else ("TZ Breakout" if tz_ce_break else ("3m ORB Breakout" if self.lower_bep_absorbed else "ERZ CE Breakout")))))
+        if in_window and not open_trade and cooldown_ok and (not wzr_hi_ceil_mute) and (self.lower_bep_absorbed or ce_erz_break or tz_ce_break or tz_ce_bounce or bep_lo_rev or wzr_lo_rev or opt_ce_sup_rev or opt_pe_rej_rev) and self.ce_state != "TRIGGERED":
+            reason = "WZR Support Reversal" if wzr_lo_rev else ("Straddle Sum Rejection" if opt_pe_rej_rev else ("ATM CE Support Reversal" if opt_ce_sup_rev else ("BEP Low Reversal" if bep_lo_rev else ("TZ Retest Breakout" if tz_ce_bounce else ("TZ Breakout" if tz_ce_break else ("3m ORB Breakout" if self.lower_bep_absorbed else "ERZ CE Breakout"))))))
             ce_brk = round(ec_hist[-1].high, 2) if ec_hist else erz_ce
             self.ce_state, self.lower_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY CE"
-            if bep_lo_rev: self._bep_lo_rev_traded = True
+            if wzr_lo_rev: self._wzr_lo_rev_traded = True
+            elif bep_lo_rev: self._bep_lo_rev_traded = True
             else: self._tz_up_traded = True
             if tz_ce_bounce:
                 self._tz_up_retest = False
-            spot_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
             self.trader.log_event("SIGNAL", f"BUY CE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ CE {erz_ce:.2f}")
             exec_leg = self._resolve_live_exec_leg("CE", spot)
             exec_ltp = exec_leg["ltp"]
