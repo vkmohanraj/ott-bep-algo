@@ -491,6 +491,7 @@ class SignalEngine:
             if pre_cached and now_ts - pre_cached[0] < 300.0:
                 return list(pre_cached[1])
             try:
+                from datetime import timedelta
                 headers = get_headers(self.cfg)
                 base_dt = datetime.now(IST)
                 for back_days in range(1, 6):
@@ -504,7 +505,7 @@ class SignalEngine:
                             "instrument": "INDEX" if info["segment"] == "IDX_I" else "OPTIDX",
                             "interval": "3",
                             "oi": False,
-                            "fromDate": f"{prev_str} 15:00:00",
+                            "fromDate": f"{prev_str} 09:15:00",
                             "toDate": f"{prev_str} 15:30:00",
                         },
                         timeout=4,
