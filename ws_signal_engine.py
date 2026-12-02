@@ -250,10 +250,12 @@ class SignalEngine:
                 tot_pe_oi += p_oi
                 chg_ce_oi += (c_oi - c_prev) if c_prev > 0 else 0
                 chg_pe_oi += (p_oi - p_prev) if p_prev > 0 else 0
-                if c_oi > max_ce_oi[0]:
-                    max_ce_oi = (c_oi, st)
-                if p_oi > max_pe_oi[0]:
-                    max_pe_oi = (p_oi, st)
+                ref_atm = int(round((self.prices.get("NIFTY_SPOT") or self.levels.get("atm_strike") or 0) / 50.0) * 50)
+                if ref_atm <= 0 or abs(st - ref_atm) <= 500:
+                    if c_oi > max_ce_oi[0]:
+                        max_ce_oi = (c_oi, st)
+                    if p_oi > max_pe_oi[0]:
+                        max_pe_oi = (p_oi, st)
                 strikes_oi[st] = (c_oi, p_oi)
 
             pcr = round(tot_pe_oi / tot_ce_oi, 2) if tot_ce_oi > 0 else 0.0
