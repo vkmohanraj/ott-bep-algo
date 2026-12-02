@@ -289,9 +289,28 @@ def compute_and_store_levels(cfg: dict) -> dict:
     synth_fut = round(atm_strike + (ce_ohlc["close"] - pe_ohlc["close"]), 2)
     straddle_sum = round(ce_ohlc["close"] + pe_ohlc["close"], 2)
     straddle_mid = round(straddle_sum / 2.0, 2)
+    spot_cpr = {}
     try:
         spot_ohlc = fetch_spot_prev_ohlc(headers)
-        prev_day_mid = round((spot_ohlc["high"] + spot_ohlc["low"]) / 2.0, 2)
+        sh, sl, sc = float(spot_ohlc["high"]), float(spot_ohlc["low"]), float(spot_ohlc["close"])
+        prev_day_mid = round((sh + sl) / 2.0, 2)
+        piv = (sh + sl + sc) / 3.0
+        bc = (sh + sl) / 2.0
+        tc = (piv - bc) + piv
+        rng = sh - sl
+        spot_cpr = {
+            "tc": round(max(tc, bc), 2),
+            "p": round(piv, 2),
+            "bc": round(min(tc, bc), 2),
+            "r1": round(sc + rng * 1.1 / 12.0, 2),
+            "r2": round(sc + rng * 1.1 / 6.0, 2),
+            "r3": round(sc + rng * 1.1 / 4.0, 2),
+            "r4": round(sc + rng * 1.1 / 2.0, 2),
+            "s1": round(sc - rng * 1.1 / 12.0, 2),
+            "s2": round(sc - rng * 1.1 / 6.0, 2),
+            "s3": round(sc - rng * 1.1 / 4.0, 2),
+            "s4": round(sc - rng * 1.1 / 2.0, 2),
+        }
     except Exception:
         prev_day_mid = round(synth_fut, 2)
 
@@ -334,7 +353,7 @@ def compute_and_store_levels(cfg: dict) -> dict:
     wzr_pe_iv = round(max(0.0, wzr_pe_strike - synth_fut), 2)
 
     instruments = {
-        "NIFTY_SPOT": {"security_id": "13", "segment": "IDX_I", "label": "NIFTY 50"},
+        "NIFTY_SPOT": {"security_id": "13", "segment": "IDX_I", "label": "NIFTY 50", "cpr": spot_cpr},
         "ATM_CE": {"security_id": atm_info["ce_id"], "segment": "NSE_FNO", "strike": atm_strike, "type": "CE", "iv": atm_ce_iv, "prev_high": ce_ohlc["high"], "prev_low": ce_ohlc["low"], "prev_close": ce_ohlc["close"]},
         "ATM_PE": {"security_id": atm_info["pe_id"], "segment": "NSE_FNO", "strike": atm_strike, "type": "PE", "iv": atm_pe_iv, "prev_high": pe_ohlc["high"], "prev_low": pe_ohlc["low"], "prev_close": pe_ohlc["close"]},
         "ERZ_CE": {**{"security_id": strikes[erz_ce_strike]["ce_id"], "segment": "NSE_FNO", "strike": erz_ce_strike, "type": "CE", "iv": erz_ce_iv}, **{f"prev_{k}": v for k, v in fetch_prev_ohlc(headers, strikes[erz_ce_strike]["ce_id"]).items() if k in ("high", "low")}},
