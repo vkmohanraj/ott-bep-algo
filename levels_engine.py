@@ -220,7 +220,8 @@ def compute_and_store_levels(cfg: dict) -> dict:
     expiries = exp_resp.json().get("data", [])
     if not expiries:
         raise RuntimeError("No NIFTY expiries returned by Dhan API")
-    nearest_expiry = sorted(expiries)[0]
+    valid_expiries = [e for e in sorted(expiries) if e >= today_str]
+    nearest_expiry = valid_expiries[0] if valid_expiries else sorted(expiries)[0]
 
     oc_resp = _safe_post(
         f"{DHAN_BASE}/optionchain",
