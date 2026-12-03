@@ -247,17 +247,23 @@
           const zHi = Number(L.tz_high) || (zMid ? zMid + 30 : 0);
           document.getElementById('chartTitle').textContent = `NIFTY 50 — BEP: ${L.bep_lower}–${L.bep_upper} | TZ: ${zLo}–${zHi}`;
           const cpr = (L.instruments && L.instruments.NIFTY_SPOT && L.instruments.NIFTY_SPOT.cpr) || {};
-          if (cpr.tc) addLevelLine(cpr.tc, `TC (${cpr.tc})`, '#38bdf8', LightweightCharts.LineStyle.Dashed);
-          if (cpr.p) addLevelLine(cpr.p, `CPR P (${cpr.p})`, '#3b82f6', LightweightCharts.LineStyle.Solid);
-          if (cpr.bc) addLevelLine(cpr.bc, `BC (${cpr.bc})`, '#38bdf8', LightweightCharts.LineStyle.Dashed);
-          if (cpr.r1) addLevelLine(cpr.r1, `R1 (${cpr.r1})`, '#10b981', LightweightCharts.LineStyle.Dotted);
-          if (cpr.r2) addLevelLine(cpr.r2, `R2 (${cpr.r2})`, '#10b981', LightweightCharts.LineStyle.Dashed);
-          if (cpr.r3) addLevelLine(cpr.r3, `R3 (${cpr.r3})`, '#10b981', LightweightCharts.LineStyle.Solid);
-          if (cpr.r4) addLevelLine(cpr.r4, `R4 (${cpr.r4})`, '#34d399', LightweightCharts.LineStyle.Solid);
-          if (cpr.s1) addLevelLine(cpr.s1, `S1 (${cpr.s1})`, '#ef4444', LightweightCharts.LineStyle.Dotted);
-          if (cpr.s2) addLevelLine(cpr.s2, `S2 (${cpr.s2})`, '#ef4444', LightweightCharts.LineStyle.Dashed);
-          if (cpr.s3) addLevelLine(cpr.s3, `S3 (${cpr.s3})`, '#ef4444', LightweightCharts.LineStyle.Solid);
-          if (cpr.s4) addLevelLine(cpr.s4, `S4 (${cpr.s4})`, '#f87171', LightweightCharts.LineStyle.Solid);
+          const addLineOnly = (p, color, style) => {
+            if (!p || Number(p) <= 0) return;
+            priceLines.push(candleSeries.createPriceLine({
+              price: Number(p), color, lineWidth: 1, lineStyle: style, axisLabelVisible: false, title: ''
+            }));
+          };
+          addLineOnly(cpr.tc, '#38bdf8', LightweightCharts.LineStyle.Dashed);
+          addLineOnly(cpr.p, '#3b82f6', LightweightCharts.LineStyle.Solid);
+          addLineOnly(cpr.bc, '#38bdf8', LightweightCharts.LineStyle.Dashed);
+          addLineOnly(cpr.r1, '#10b981', LightweightCharts.LineStyle.Dotted);
+          addLineOnly(cpr.r2, '#10b981', LightweightCharts.LineStyle.Dashed);
+          addLineOnly(cpr.r3, '#10b981', LightweightCharts.LineStyle.Solid);
+          addLineOnly(cpr.r4, '#34d399', LightweightCharts.LineStyle.Solid);
+          addLineOnly(cpr.s1, '#ef4444', LightweightCharts.LineStyle.Dotted);
+          addLineOnly(cpr.s2, '#ef4444', LightweightCharts.LineStyle.Dashed);
+          addLineOnly(cpr.s3, '#ef4444', LightweightCharts.LineStyle.Solid);
+          addLineOnly(cpr.s4, '#f87171', LightweightCharts.LineStyle.Solid);
         } else if (selectedLeg === 'ATM_PE') {
           document.getElementById('chartTitle').textContent = `${L.atm_strike} PE (Order) — Mid: ₹${L.straddle_mid} | Sum: ₹${L.straddle_sum}`;
           addLevelLine(L.straddle_mid, `Common ATM Mid (${L.straddle_mid})`, '#3b82f6', LightweightCharts.LineStyle.Solid);
