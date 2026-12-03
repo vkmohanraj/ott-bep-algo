@@ -419,8 +419,8 @@ class SignalEngine:
         pe_inst = inst_map.get("ATM_PE") or {}
         ce_sup_lvls = [v for v in (bep_pts, s_mid, float(ce_inst.get("prev_low") or 0), float(ce_inst.get("prev_high") or 0)) if v > 0]
         pe_sup_lvls = [v for v in (bep_pts, s_mid, float(pe_inst.get("prev_low") or 0), float(pe_inst.get("prev_high") or 0)) if v > 0]
-        ce_res_lvls = [v for v in (s_sum, float(ce_inst.get("prev_high") or 0), float(ce_inst.get("prev_low") or 0)) if v > 0]
-        pe_res_lvls = [v for v in (s_sum, float(pe_inst.get("prev_high") or 0), float(pe_inst.get("prev_low") or 0)) if v > 0]
+        ce_res_lvls = [v for v in (bep_pts, s_sum, float(ce_inst.get("prev_high") or 0), float(ce_inst.get("prev_low") or 0)) if v > 0]
+        pe_res_lvls = [v for v in (bep_pts, s_sum, float(pe_inst.get("prev_high") or 0), float(pe_inst.get("prev_low") or 0)) if v > 0]
 
         opt_ce_sup_rev = False
         opt_ce_rej_rev = False
@@ -486,12 +486,25 @@ class SignalEngine:
 
         pe_erz_break = (pe_combo > 0 and erz_pe > pe_combo and live_fut < atm_strike and (tz_lo <= 0 or spot < tz_lo))
         ce_erz_break = (ce_combo > 0 and erz_ce > ce_combo and live_fut > atm_strike and (tz_hi <= 0 or spot > tz_hi))
+        if getattr(self,"_tz_lo_rev_traded",False) and tz_lo>0 and spot>(tz_lo+60): self._tz_lo_rev_traded=self._tz_lo_touched=False
+        if getattr(self,"_tz_hi_rev_traded",False) and tz_hi>0 and spot<(tz_hi-60): self._tz_hi_rev_traded=self._tz_hi_touched=False
+        if tz_lo>0 and tz_lo-15<=spot<=tz_lo+20: self._tz_lo_touched=True
+        if tz_hi>0 and tz_hi-20<=spot<=tz_hi+15: self._tz_hi_touched=True
+        tz_lo_rev=getattr(self,"_tz_lo_touched",False) and not getattr(self,"_tz_lo_rev_traded",False) and tz_lo>0 and tz_lo<spot<=(tz_lo+40) and spot_pat in ("BULL_MARUBOZU","BULL_ENGULF","HAMMER","BULL_BAR")
+        tz_hi_rev=getattr(self,"_tz_hi_touched",False) and not getattr(self,"_tz_hi_rev_traded",False) and tz_hi>0 and (tz_hi-40)<=spot<tz_hi and spot_pat in ("BEAR_MARUBOZU","BEAR_ENGULF","SHOOTING_STAR","BEAR_BAR")
+        ep_hi=float((inst_map.get("ERZ_PE") or {}).get("prev_high") or 0)
+        ec_hi=float((inst_map.get("ERZ_CE") or {}).get("prev_high") or 0)
+        erz_pe_hi_rej=bool(ep_hist and ep_hi>0 and id(ep_hist[-1])!=getattr(self,"_last_ep_rej_id",None) and ep_hist[-1].close<ep_hist[-1].open and ep_hist[-1].high>=ep_hi-5 and ep_hist[-1].close<ep_hi and spot_pat in ("BULL_MARUBOZU","BULL_ENGULF","HAMMER","BULL_BAR"))
+        if erz_pe_hi_rej: self._last_ep_rej_id=id(ep_hist[-1])
+        erz_ce_hi_rej=bool(ec_hist and ec_hi>0 and id(ec_hist[-1])!=getattr(self,"_last_ec_rej_id",None) and ec_hist[-1].close<ec_hist[-1].open and ec_hist[-1].high>=ec_hi-5 and ec_hist[-1].close<ec_hi and spot_pat in ("BEAR_MARUBOZU","BEAR_ENGULF","SHOOTING_STAR","BEAR_BAR"))
+        if erz_ce_hi_rej: self._last_ec_rej_id=id(ec_hist[-1])
 
-        if in_window and not open_trade and cooldown_ok and (not wzr_lo_floor_mute) and (self.upper_bep_absorbed or pe_erz_break or tz_pe_break or tz_pe_bounce or bep_hi_rev or wzr_hi_rev or opt_pe_sup_rev or opt_ce_rej_rev) and self.pe_state != "TRIGGERED":
-            reason = "WZR Resistance Reversal" if wzr_hi_rev else ("Straddle Sum Rejection" if opt_ce_rej_rev else ("ATM PE Support Reversal" if opt_pe_sup_rev else ("BEP High Reversal" if bep_hi_rev else ("TZ Retest Breakdown" if tz_pe_bounce else ("TZ Breakdown" if tz_pe_break else ("3m ORB Breakdown" if self.upper_bep_absorbed else "ERZ PE Breakout"))))))
+        if in_window and not open_trade and cooldown_ok and (not wzr_lo_floor_mute) and (self.upper_bep_absorbed or pe_erz_break or tz_pe_break or tz_pe_bounce or bep_hi_rev or wzr_hi_rev or opt_pe_sup_rev or opt_ce_rej_rev or tz_hi_rev or erz_ce_hi_rej) and self.pe_state != "TRIGGERED":
+            reason = "WZR Resistance Reversal" if wzr_hi_rev else ("ERZ CE Prev High Rejection" if erz_ce_hi_rej else ("TZ High Reversal" if tz_hi_rev else ("Straddle Sum Rejection" if opt_ce_rej_rev else ("ATM PE Support Reversal" if opt_pe_sup_rev else ("BEP High Reversal" if bep_hi_rev else ("TZ Retest Breakdown" if tz_pe_bounce else ("TZ Breakdown" if tz_pe_break else ("3m ORB Breakdown" if self.upper_bep_absorbed else "ERZ PE Breakout"))))))))
             pe_brk = round(ep_hist[-1].high, 2) if ep_hist else erz_pe
             self.pe_state, self.upper_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY PE"
             if wzr_hi_rev: self._wzr_hi_rev_traded = True
+            elif tz_hi_rev: self._tz_hi_rev_traded = True
             elif bep_hi_rev: self._bep_hi_rev_traded = True
             else: self._tz_dn_traded = True
             if tz_pe_bounce:
@@ -519,11 +532,12 @@ class SignalEngine:
                 tgt_p = trade["target_price"] if trade else round(exec_ltp + float(self.cfg.get("target_points", 60.0)), 2)
                 self.notifier.alert_signal("BUY PE", exec_leg["strike"], "PE", exec_ltp, sl_p, tgt_p, qty, self.levels["erz_pe_strike"], erz_pe, pe_brk, spot, bool(trade))
 
-        if in_window and not open_trade and cooldown_ok and (not wzr_hi_ceil_mute) and (self.lower_bep_absorbed or ce_erz_break or tz_ce_break or tz_ce_bounce or bep_lo_rev or wzr_lo_rev or opt_ce_sup_rev or opt_pe_rej_rev) and self.ce_state != "TRIGGERED":
-            reason = "WZR Support Reversal" if wzr_lo_rev else ("Straddle Sum Rejection" if opt_pe_rej_rev else ("ATM CE Support Reversal" if opt_ce_sup_rev else ("BEP Low Reversal" if bep_lo_rev else ("TZ Retest Breakout" if tz_ce_bounce else ("TZ Breakout" if tz_ce_break else ("3m ORB Breakout" if self.lower_bep_absorbed else "ERZ CE Breakout"))))))
+        if in_window and not open_trade and cooldown_ok and (not wzr_hi_ceil_mute) and (self.lower_bep_absorbed or ce_erz_break or tz_ce_break or tz_ce_bounce or bep_lo_rev or wzr_lo_rev or opt_ce_sup_rev or opt_pe_rej_rev or tz_lo_rev or erz_pe_hi_rej) and self.ce_state != "TRIGGERED":
+            reason = "WZR Support Reversal" if wzr_lo_rev else ("ERZ PE Prev High Rejection" if erz_pe_hi_rej else ("TZ Low Reversal" if tz_lo_rev else ("Straddle Sum Rejection" if opt_pe_rej_rev else ("ATM CE Support Reversal" if opt_ce_sup_rev else ("BEP Low Reversal" if bep_lo_rev else ("TZ Retest Breakout" if tz_ce_bounce else ("TZ Breakout" if tz_ce_break else ("3m ORB Breakout" if self.lower_bep_absorbed else "ERZ CE Breakout"))))))))
             ce_brk = round(ec_hist[-1].high, 2) if ec_hist else erz_ce
             self.ce_state, self.lower_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY CE"
             if wzr_lo_rev: self._wzr_lo_rev_traded = True
+            elif tz_lo_rev: self._tz_lo_rev_traded = True
             elif bep_lo_rev: self._bep_lo_rev_traded = True
             else: self._tz_up_traded = True
             if tz_ce_bounce:
