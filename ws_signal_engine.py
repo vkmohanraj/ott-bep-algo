@@ -296,6 +296,39 @@ class SignalEngine:
             self.levels["oi_max_pain"] = max_pain_strike
             self.levels["oi_ce_chg_cr"] = round(chg_ce_oi / 1e7, 2)
             self.levels["oi_pe_chg_cr"] = round(chg_pe_oi / 1e7, 2)
+            now_ist = datetime.now(IST)
+            hhmm = now_ist.strftime("%H:%M")
+            if "09:15" <= hhmm <= "15:30" and self.cfg.get("db_path"):
+                import sqlite3
+                sp = float(self.prices.get("NIFTY_SPOT") or 0.0)
+                ce_p = float(self.prices.get("ATM_CE") or 0.0)
+                pe_p = float(self.prices.get("ATM_PE") or 0.0)
+                atm_st = float(self.levels.get("atm_strike") or 0.0)
+                sf = round(atm_st + (ce_p - pe_p), 2) if (atm_st > 0 and ce_p > 0 and pe_p > 0) else float(self.levels.get("synthetic_future") or 0.0)
+                conn = sqlite3.connect(self.cfg["db_path"])
+                conn.execute(
+                    """INSERT INTO oi_snapshots (
+                        trade_date, ts, spot, synth_fut, pcr, chg_pcr, pcr_trend,
+                        call_wall, put_wall, max_pain, ce_chg_cr, pe_chg_cr, straddle_sum
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        now_ist.strftime("%Y-%m-%d"),
+                        now_ist.strftime("%H:%M:%S"),
+                        round(sp, 2),
+                        sf,
+                        float(pcr),
+                        float(chg_pcr),
+                        str(pcr_trend),
+                        int(max_ce_oi[1]),
+                        int(max_pe_oi[1]),
+                        int(max_pain_strike),
+                        round(chg_ce_oi / 1e7, 2),
+                        round(chg_pe_oi / 1e7, 2),
+                        round(ce_p + pe_p, 2),
+                    ),
+                )
+                conn.commit()
+                conn.close()
         except Exception:
             pass
 

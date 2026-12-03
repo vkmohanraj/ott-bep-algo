@@ -92,6 +92,24 @@ def init_db(db_path: str):
             message TEXT
         )
     """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS oi_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trade_date TEXT,
+            ts TEXT,
+            spot REAL DEFAULT 0.0,
+            synth_fut REAL DEFAULT 0.0,
+            pcr REAL DEFAULT 0.0,
+            chg_pcr REAL DEFAULT 0.0,
+            pcr_trend TEXT DEFAULT 'FLAT',
+            call_wall INTEGER DEFAULT 0,
+            put_wall INTEGER DEFAULT 0,
+            max_pain INTEGER DEFAULT 0,
+            ce_chg_cr REAL DEFAULT 0.0,
+            pe_chg_cr REAL DEFAULT 0.0,
+            straddle_sum REAL DEFAULT 0.0
+        )
+    """)
     for col_def in ("prev_day_mid REAL DEFAULT 0.0", "straddle_sum REAL DEFAULT 0.0", "prev_erz_ce_iv REAL DEFAULT 0.0", "prev_erz_pe_iv REAL DEFAULT 0.0", "today_erz_ce_iv REAL DEFAULT 0.0", "today_erz_pe_iv REAL DEFAULT 0.0", "erz_total_range REAL DEFAULT 0.0", "tz_mid REAL DEFAULT 0.0", "tz_low REAL DEFAULT 0.0", "tz_high REAL DEFAULT 0.0", "opt_r1 REAL DEFAULT 0.0", "opt_s1 REAL DEFAULT 0.0"):
         try:
             cur.execute(f"ALTER TABLE daily_levels ADD COLUMN {col_def}")

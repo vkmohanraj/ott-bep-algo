@@ -11,6 +11,25 @@ templates = Jinja2Templates(directory="templates")
 def create_app(cfg: dict, engine) -> FastAPI:
     app = FastAPI(title="OTT BEP NIFTY Paper Trader")
 
+    @app.get("/export")
+    def export_session(date: str = ""):
+        from fastapi.responses import JSONResponse
+        d = date or datetime.now(IST).strftime("%Y-%m-%d")
+        c = sqlite3.connect(cfg["db_path"])
+        c.row_factory = sqlite3.Row
+        lv = [dict(r) for r in c.execute("SELECT * FROM daily_levels WHERE trade_date = ?", (d,)).fetchall()]
+        tr = [dict(r) for r in c.execute("SELECT * FROM paper_trades WHERE trade_date = ? ORDER BY id ASC", (d,)).fetchall()]
+        lg = [dict(r) for r in c.execute("SELECT * FROM signal_logs ORDER BY id ASC").fetchall()]
+        try:
+            oi = [dict(r) for r in c.execute("SELECT * FROM oi_snapshots WHERE trade_date = ? ORDER BY id ASC", (d,)).fetchall()]
+        except Exception:
+            oi = []
+        c.close()
+        return JSONResponse(
+            content={"trade_date": d, "daily_levels": lv, "paper_trades": tr, "oi_snapshots": oi, "signal_logs": lg},
+            headers={"Content-Disposition": f'attachment; filename="ott_session_{d}.json"'},
+        )
+
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request):
         return templates.TemplateResponse("index.html", {"request": request})
