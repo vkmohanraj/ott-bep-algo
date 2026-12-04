@@ -89,6 +89,7 @@ def create_app(cfg: dict, engine) -> FastAPI:
     @app.get("/api/config")
     async def get_config_api():
         import base64
+        from datetime import datetime
         tok = cfg.get("dhan_access_token") or ""
         tinfo = {"set": False}
         if tok:
