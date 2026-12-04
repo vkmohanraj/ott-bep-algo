@@ -188,7 +188,16 @@ class PaperTrader:
         if ltp <= trade["sl_price"]:
             self.close_trade(trade["id"], ltp, "SL_HIT")
         elif ltp >= trade["target_price"]:
-            self.close_trade(trade["id"], ltp, "TARGET_HIT")
+            if self.cfg.get("trail_beyond_target", True):
+                tgt_pts = float(self.cfg.get("target_points", 60.0))
+                t_gap = float(self.cfg.get("trail_beyond_gap", 20.0))
+                run_sl = round(trade["entry_price"] + max(tgt_pts, cur_mfe - t_gap), 2)
+                if run_sl > trade["sl_price"]:
+                    c = self._conn(); c.execute("UPDATE paper_trades SET sl_price = ?, breakeven_moved = 1 WHERE id = ?", (run_sl, trade["id"])); c.commit(); c.close()
+                    trade["sl_price"] = run_sl
+                    self.log_event("RISK", f"Runner Trail (+60+ mode) SL -> {run_sl:.2f} on {trade['strike']} {trade['option_type']} (MFE +{cur_mfe:.1f})")
+            else:
+                self.close_trade(trade["id"], ltp, "TARGET_HIT")
 
     def close_trade(self, trade_id: int, exit_price: float, reason: str):
         conn = self._conn()

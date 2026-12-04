@@ -117,9 +117,10 @@ def create_app(cfg: dict, engine) -> FastAPI:
                 j = json.loads(base64.urlsafe_b64decode(p))
                 if j.get("dhanClientId"): cfg["dhan_client_id"] = str(j["dhanClientId"])
             except Exception: pass
-        for k in ("sl_points","target_points","breakeven_trigger_points","lot_size"):
+        for k in ("sl_points","target_points","breakeven_trigger_points","lot_size","trail_beyond_target","trail_beyond_gap"):
             if k in b and b[k] is not None: cfg[k] = b[k]
         if isinstance(b.get("rules"), dict): cfg.setdefault("rules",{}).update(b["rules"])
+        if isinstance(b.get("triggers"), dict): cfg.setdefault("triggers",{}).update(b["triggers"])
         open("config.json.tmp","w").write(json.dumps(cfg,indent=2)); os.replace("config.json.tmp","config.json")
         engine.trader.log_event("SYS", f"Setup saved | Active rules: {sum(1 for v in cfg.get('rules',{}).values() if v)}/7")
         msg = "Saved & applied."
