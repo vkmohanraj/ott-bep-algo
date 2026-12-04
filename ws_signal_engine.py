@@ -332,6 +332,43 @@ class SignalEngine:
         except Exception:
             pass
 
+    def _passes_7_rules(self, side: str, reason: str, spot: float, live_fut: float, exec_leg: dict):
+        r = self.cfg.get("rules") or {}
+        now = datetime.now(IST); hhmm = now.strftime("%H:%M"); td = now.strftime("%Y-%m-%d")
+        ltp = float(exec_leg.get("ltp") or 0.0); ot = "PE" if side == "BUY PE" else "CE"
+        if r.get("drop_opt_reversal_noise", True) and reason in ("ATM PE Support Reversal","ATM CE Support Reversal","Straddle Sum Rejection"):
+            return False, "Rule1: Reversal noise"
+        if r.get("smart_cooldown_bep_cap", True):
+            blo, bhi = float(self.levels.get("bep_lower") or 0), float(self.levels.get("bep_upper") or 0)
+            if blo > 0 and bhi > 0 and not (blo <= spot <= bhi): return False, "Rule2: Outside BEP"
+            ts = self.trader.get_today_trades()
+            if ts and ts[0].get("status") == "CLOSED" and ts[0].get("exit_time"):
+                try:
+                    gs = (now - datetime.strptime(f"{td} {ts[0]['exit_time']}","%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)).total_seconds()
+                    if gs < 180 and (ts[0].get("exit_reason") == "TARGET_HIT" or ts[0].get("signal_type") == side):
+                        return False, f"Rule2: Cooldown {int(gs)}s"
+                except Exception: pass
+        if r.get("oi_basis_gate", True):
+            pcr = float(self.levels.get("oi_pcr") or 0); pt = str(self.levels.get("oi_pcr_trend") or "FLAT")
+            if side == "BUY PE" and (pcr >= 1.0 or (live_fut - spot) > 75.0): return False, "Rule4: OI/Basis block PE"
+            if side == "BUY CE" and (0 < pcr < 0.72 and pt == "FALLING_BEAR"): return False, "Rule4: OI block CE"
+        if r.get("option_prev_close_gate", True):
+            li = (self.levels.get("instruments") or {}).get(f"ATM_{ot}") or {}
+            pc = float(li.get("prev_close") or 0)
+            if pc > 0 and int(li.get("strike") or 0) == int(exec_leg.get("strike") or 0) and ltp <= pc:
+                return False, f"Rule5: {ot} <= PrevClose {pc:.1f}"
+        if r.get("time_cutoff_min_premium", True):
+            cut = "12:15" if str(self.levels.get("expiry") or "") == td else "13:45"
+            if hhmm > cut: return False, f"Rule6: Past {cut}"
+            if ltp < 85.0: return False, f"Rule6: LTP {ltp:.1f} < 85"
+        if r.get("daily_circuit_breaker", True):
+            cl = [t for t in reversed(self.trader.get_today_trades()) if t.get("status") == "CLOSED"]
+            cum = pk = 0.0
+            for t in cl: cum += float(t.get("pnl") or 0); pk = max(pk, cum)
+            if pk >= 6000.0 and cum < 3500.0: return False, "Rule7: Daily profit lock"
+            if len(cl) >= 3 and all(float(t.get("pnl") or 0) <= -300.0 for t in cl[-3:]): return False, "Rule7: 3-SL halt"
+        return True, "OK"
+
     def evaluate_strategy(self):
         import threading
         spot = self.prices.get("NIFTY_SPOT", 0.0)
@@ -512,6 +549,8 @@ class SignalEngine:
             self.trader.log_event("SIGNAL", f"BUY PE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ PE {erz_pe:.2f}")
             exec_leg = self._resolve_live_exec_leg("PE", spot)
             exec_ltp = exec_leg["ltp"]
+            ok7, w7 = self._passes_7_rules("BUY PE", reason, spot, live_fut, exec_leg)
+            if not ok7: self.trader.log_event("FILTER", f"Blocked PE ({reason}): {w7}"); return
             trade = self.trader.open_trade(
                 "BUY PE", "PE", exec_leg["strike"], exec_leg["security_id"], exec_ltp,
                 meta={
@@ -545,6 +584,8 @@ class SignalEngine:
             self.trader.log_event("SIGNAL", f"BUY CE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ CE {erz_ce:.2f}")
             exec_leg = self._resolve_live_exec_leg("CE", spot)
             exec_ltp = exec_leg["ltp"]
+            ok7, w7 = self._passes_7_rules("BUY CE", reason, spot, live_fut, exec_leg)
+            if not ok7: self.trader.log_event("FILTER", f"Blocked CE ({reason}): {w7}"); return
             trade = self.trader.open_trade(
                 "BUY CE", "CE", exec_leg["strike"], exec_leg["security_id"], exec_ltp,
                 meta={

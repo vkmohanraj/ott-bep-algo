@@ -81,4 +81,52 @@ def create_app(cfg: dict, engine) -> FastAPI:
         engine.trader.log_event("SYS", "Signal state machine reset to IDLE")
         return JSONResponse({"ok": True})
 
+
+    @app.get("/setup", response_class=HTMLResponse)
+    async def setup_page(request: Request):
+        return templates.TemplateResponse("setup.html", {"request": request})
+
+    @app.get("/api/config")
+    async def get_config_api():
+        import base64
+        tok = cfg.get("dhan_access_token") or ""
+        tinfo = {"set": False}
+        if tok:
+            try:
+                p = tok.split(".")[1]; p += "=" * (-len(p) % 4)
+                j = json.loads(base64.urlsafe_b64decode(p))
+                exp = datetime.fromtimestamp(j["exp"])
+                tinfo = {"set": True, "expires": exp.strftime("%d %b %Y %H:%M"), "expired": datetime.now() >= exp, "client_id": str(j.get("dhanClientId") or cfg.get("dhan_client_id") or "")}
+            except Exception:
+                tinfo = {"set": True, "expires": "valid", "expired": False, "client_id": str(cfg.get("dhan_client_id") or "")}
+        out = {k: v for k, v in cfg.items() if k != "dhan_access_token"}
+        out["_token"] = tinfo
+        return JSONResponse(out)
+
+    @app.post("/api/config")
+    async def post_config_api(request: Request):
+        import base64, os
+        b = await request.json()
+        tok_chg = False
+        nt = (b.get("dhan_access_token") or "").strip()
+        if nt:
+            cfg["dhan_access_token"] = nt; tok_chg = True
+            try:
+                p = nt.split(".")[1]; p += "=" * (-len(p) % 4)
+                j = json.loads(base64.urlsafe_b64decode(p))
+                if j.get("dhanClientId"): cfg["dhan_client_id"] = str(j["dhanClientId"])
+            except Exception: pass
+        for k in ("sl_points","target_points","breakeven_trigger_points","lot_size"):
+            if k in b and b[k] is not None: cfg[k] = b[k]
+        if isinstance(b.get("rules"), dict): cfg.setdefault("rules",{}).update(b["rules"])
+        open("config.json.tmp","w").write(json.dumps(cfg,indent=2)); os.replace("config.json.tmp","config.json")
+        engine.trader.log_event("SYS", f"Setup saved | Active rules: {sum(1 for v in cfg.get('rules',{}).values() if v)}/7")
+        msg = "Saved & applied."
+        if tok_chg:
+            nl = await asyncio.to_thread(compute_and_store_levels, cfg)
+            engine.levels = nl; engine.sec_to_key = {v["security_id"]: k for k, v in nl["instruments"].items()}
+            engine.ce_state = engine.pe_state = "IDLE"; engine.active_signal = "WAITING"
+            msg = f"Token updated & levels recalculated (ATM {nl['atm_strike']})."
+        return JSONResponse({"ok": True, "msg": msg})
+
     return app

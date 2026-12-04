@@ -168,7 +168,8 @@ class PaperTrader:
             conn.close()
 
         be_trig = float(self.cfg.get("breakeven_trigger_points", 15.0))
-        if not trade["breakeven_moved"] and max(new_mfe, ltp - trade["entry_price"]) >= be_trig:
+        cur_mfe = max(new_mfe, ltp - trade["entry_price"])
+        if not trade["breakeven_moved"] and cur_mfe >= be_trig:
             conn = self._conn()
             conn.execute("UPDATE paper_trades SET sl_price = ?, breakeven_moved = 1 WHERE id = ?", (trade["entry_price"], trade["id"]))
             conn.commit()
@@ -178,6 +179,12 @@ class PaperTrader:
             if self.notifier:
                 self.notifier.send_async(f"🛡️ <b>SL Moved to Breakeven</b>\nNIFTY {trade['strike']} {trade['option_type']} SL locked at ₹{trade['entry_price']:.2f}")
 
+        if (self.cfg.get("rules") or {}).get("two_step_profit_trail", True):
+            s2_lock = round(trade["entry_price"] + 15.0, 2)
+            if cur_mfe >= 30.0 and trade["sl_price"] < s2_lock:
+                c = self._conn(); c.execute("UPDATE paper_trades SET sl_price = ?, breakeven_moved = 1 WHERE id = ?", (s2_lock, trade["id"])); c.commit(); c.close()
+                trade["sl_price"] = s2_lock
+                self.log_event("RISK", f"Step-2 Profit Lock ({s2_lock:.2f}) on {trade['strike']} {trade['option_type']}")
         if ltp <= trade["sl_price"]:
             self.close_trade(trade["id"], ltp, "SL_HIT")
         elif ltp >= trade["target_price"]:
