@@ -366,11 +366,13 @@ class SignalEngine:
             if pc > 0 and int(li.get("strike") or 0) == int(exec_leg.get("strike") or 0) and ltp <= pc:
                 return False, f"Rule5: {ot} <= PrevClose {pc:.1f}"
         if r.get("time_cutoff_min_premium", True):
-            cut = "12:15" if str(self.levels.get("expiry") or "") == td else "13:45"
+            is_exp = (str(self.levels.get("expiry") or "") == td)
+            cut = "12:15" if is_exp else "13:45"
+            min_prem = 55.0 if is_exp else 85.0
             if hhmm > cut:
                 return False, f"Rule6: Past {cut}"
-            if ltp < 85.0:
-                return False, f"Rule6: LTP {ltp:.1f} < 85"
+            if ltp < min_prem:
+                return False, f"Rule6: LTP {ltp:.1f} < {min_prem:.0f}"
         if r.get("daily_circuit_breaker", True):
             cl = [t for t in reversed(self.trader.get_today_trades()) if t.get("status") == "CLOSED"]
             cum = pk = 0.0
@@ -380,6 +382,26 @@ class SignalEngine:
                 return False, "Rule7: Daily profit lock"
             if len(cl) >= 3 and all(float(t.get("pnl") or 0) <= -300.0 for t in cl[-3:]):
                 return False, "Rule7: 3-SL halt"
+        if r.get("sideways_bep_decay_gate", True):
+            brk_reasons = ("15m ORB Breakout", "15m ORB Breakdown", "TZ Breakout", "TZ Breakdown", "TZ Retest Breakout", "TZ Retest Breakdown", "ERZ CE Breakout", "ERZ PE Breakout")
+            bep_pts = float(self.levels.get("bep_points") or 0)
+            ac_p = float(self.prices.get("ATM_CE") or 0)
+            ap_p = float(self.prices.get("ATM_PE") or 0)
+            s_mid = float(self.levels.get("straddle_mid") or 0)
+            if reason in brk_reasons and bep_pts > 0 and ac_p > 0 and ap_p > 0:
+                if ac_p < bep_pts and ap_p < bep_pts and (s_mid <= 0 or s_mid < 95.0):
+                    return False, f"Rule8: Sideways decay (ATM {ac_p:.0f}/{ap_p:.0f} < BEP {bep_pts:.0f})"
+        if r.get("erz_opponent_weakness_gate", True):
+            if reason == "ERZ CE Breakout":
+                ep_p = float(self.prices.get("ERZ_PE") or 0)
+                pe_c = max(float(self.levels.get("prev_erz_pe_iv") or 0), float(self.levels.get("today_erz_pe_iv") or 0))
+                if pe_c > 0 and ep_p >= pe_c:
+                    return False, f"Rule9: ERZ PE {ep_p:.1f} >= Combo {pe_c:.1f}"
+            elif reason == "ERZ PE Breakout":
+                ec_p = float(self.prices.get("ERZ_CE") or 0)
+                ce_c = max(float(self.levels.get("prev_erz_ce_iv") or 0), float(self.levels.get("today_erz_ce_iv") or 0))
+                if ce_c > 0 and ec_p >= ce_c:
+                    return False, f"Rule9: ERZ CE {ec_p:.1f} >= Combo {ce_c:.1f}"
         return True, "OK"
 
     def evaluate_strategy(self):
