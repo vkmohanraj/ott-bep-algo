@@ -123,7 +123,7 @@ def create_app(cfg: dict, engine) -> FastAPI:
         if isinstance(b.get("rules"), dict): cfg.setdefault("rules",{}).update(b["rules"])
         if isinstance(b.get("triggers"), dict): cfg.setdefault("triggers",{}).update(b["triggers"])
         open("config.json.tmp","w").write(json.dumps(cfg,indent=2)); os.replace("config.json.tmp","config.json")
-        total_r = len(cfg.get("rules", {})) or 9
+        total_r = len(cfg.get("rules", {})) or 10
         active_r = sum(1 for v in cfg.get("rules", {}).values() if v)
         engine.trader.log_event("SYS", f"Setup saved | Active rules: {active_r}/{total_r}")
         msg = "Saved & applied."

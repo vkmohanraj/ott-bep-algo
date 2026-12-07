@@ -71,6 +71,8 @@ class SignalEngine:
         self.lower_bep_absorbed = False
         self.sweep_atm_pe_low = None
         self.sweep_atm_ce_low = None
+        self.atm_ce_session_high = 0.0
+        self.atm_pe_session_high = 0.0
         self._force_resubscribe = False
         self._rolling_atm = False
 
@@ -113,6 +115,8 @@ class SignalEngine:
             self.pe_state = "IDLE"
             self.sweep_atm_pe_low = None
             self.sweep_atm_ce_low = None
+            self.atm_ce_session_high = 0.0
+            self.atm_pe_session_high = 0.0
             self._force_resubscribe = True
             self.trader.log_event("SYS", f"Intraday ATM Roll: {old_atm} -> {new_atm} (Synth Fut {live_fut:.2f})")
         except Exception as e:
@@ -131,6 +135,10 @@ class SignalEngine:
         hm = now.strftime("%H:%M")
         if hm < "09:15" or hm > "15:30":
             return
+        if key == "ATM_CE":
+            self.atm_ce_session_high = max(self.atm_ce_session_high, price)
+        elif key == "ATM_PE":
+            self.atm_pe_session_high = max(self.atm_pe_session_high, price)
         bucket = (now.hour * 60 + now.minute) // 3
         floored = now.replace(minute=(now.minute // 3) * 3, second=0, microsecond=0)
         ts_ist = int(floored.timestamp()) + 19800
@@ -402,6 +410,17 @@ class SignalEngine:
                 ce_c = max(float(self.levels.get("prev_erz_ce_iv") or 0), float(self.levels.get("today_erz_ce_iv") or 0))
                 if ce_c > 0 and ec_p >= ce_c:
                     return False, f"Rule9: ERZ CE {ec_p:.1f} >= Combo {ce_c:.1f}"
+        if r.get("same_strike_opp_high_gate", True):
+            brk_reasons = ("15m ORB Breakout", "15m ORB Breakdown", "TZ Breakout", "TZ Breakdown", "TZ Retest Breakout", "TZ Retest Breakdown", "ERZ CE Breakout", "ERZ PE Breakout")
+            if reason in brk_reasons:
+                ac_p = float(self.prices.get("ATM_CE") or 0)
+                ap_p = float(self.prices.get("ATM_PE") or 0)
+                ce_hi = max(self.atm_ce_session_high, max((c.high for c in self.hist_candles.get("ATM_CE", [])), default=0.0))
+                pe_hi = max(self.atm_pe_session_high, max((c.high for c in self.hist_candles.get("ATM_PE", [])), default=0.0))
+                if side == "BUY CE" and pe_hi > 0 and ac_p <= pe_hi:
+                    return False, f"Rule10: ATM CE {ac_p:.1f} <= Opp PE High {pe_hi:.1f}"
+                if side == "BUY PE" and ce_hi > 0 and ap_p <= ce_hi:
+                    return False, f"Rule10: ATM PE {ap_p:.1f} <= Opp CE High {ce_hi:.1f}"
         return True, "OK"
 
     def evaluate_strategy(self):
@@ -514,7 +533,7 @@ class SignalEngine:
                 if ap_c.close > ap_c.open and any(ap_c.low <= lv * 1.01 and ap_c.close > lv for lv in pe_sup_lvls):
                     opt_pe_sup_rev = True
                     self._last_ap_rev_id = id(ap_c)
-                elif ap_c.close < ap_c.open and any(ap_c.high >= lv * 0.99 and ap_c.close < lv for lv in pe_res_lvls):
+                elif ap_c.close < ap_c.open and any(ap_c.high >= lv * 0.99 and ac_c.close < lv for lv in pe_res_lvls):
                     opt_pe_rej_rev = True
                     self._last_ap_rev_id = id(ap_c)
 
