@@ -13,8 +13,10 @@ def create_app(cfg: dict, engine) -> FastAPI:
 
     @app.get("/export")
     def export_session(date: str = ""):
-        from fastapi.responses import JSONResponse
-        d = date or datetime.now(IST).strftime("%Y-%m-%d")
+        import sqlite3
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        d = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
         c = sqlite3.connect(cfg["db_path"])
         c.row_factory = sqlite3.Row
         lv = [dict(r) for r in c.execute("SELECT * FROM daily_levels WHERE trade_date = ?", (d,)).fetchall()]
@@ -81,7 +83,6 @@ def create_app(cfg: dict, engine) -> FastAPI:
         engine.trader.log_event("SYS", "Signal state machine reset to IDLE")
         return JSONResponse({"ok": True})
 
-
     @app.get("/setup", response_class=HTMLResponse)
     async def setup_page(request: Request):
         return templates.TemplateResponse("setup.html", {"request": request})
@@ -122,7 +123,9 @@ def create_app(cfg: dict, engine) -> FastAPI:
         if isinstance(b.get("rules"), dict): cfg.setdefault("rules",{}).update(b["rules"])
         if isinstance(b.get("triggers"), dict): cfg.setdefault("triggers",{}).update(b["triggers"])
         open("config.json.tmp","w").write(json.dumps(cfg,indent=2)); os.replace("config.json.tmp","config.json")
-        engine.trader.log_event("SYS", f"Setup saved | Active rules: {sum(1 for v in cfg.get('rules',{}).values() if v)}/7")
+        total_r = len(cfg.get("rules", {})) or 9
+        active_r = sum(1 for v in cfg.get("rules", {}).values() if v)
+        engine.trader.log_event("SYS", f"Setup saved | Active rules: {active_r}/{total_r}")
         msg = "Saved & applied."
         if tok_chg:
             nl = await asyncio.to_thread(compute_and_store_levels, cfg)
