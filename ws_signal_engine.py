@@ -156,7 +156,8 @@ class SignalEngine:
             return
 
         oh, ol = getattr(self, "orb_high", None), getattr(self, "orb_low", None)
-        if int(bar_hm.split(":")[1]) % 15 != 0: return
+        if (int(bar_hm.split(":")[1]) + 3) % 15 != 0:
+            return
         if oh and spot_c.close > oh and spot_c.open <= oh:
             self.lower_bep_absorbed, self.upper_bep_absorbed = True, False
             self.trader.log_event("ABSORB", f"15m ORB High Breakout ({spot_c.close:.1f} > {oh:.1f})")
@@ -257,12 +258,11 @@ class SignalEngine:
                         max_ce_oi = (c_oi, st)
                     if p_oi > max_pe_oi[0]:
                         max_pe_oi = (p_oi, st)
-                strikes_oi[st] = (c_oi, p_oi)
+                    strikes_oi[st] = (c_oi, p_oi)
 
             pcr = round(tot_pe_oi / tot_ce_oi, 2) if tot_ce_oi > 0 else 0.0
             chg_pcr = round(chg_pe_oi / chg_ce_oi, 2) if chg_ce_oi > 0 else 0.0
 
-            # Track 5-sample (~5m) Change-in-OI PCR slope
             hist = getattr(self, "_chg_pcr_hist", [])
             hist.append(chg_pcr)
             if len(hist) > 6:
@@ -274,7 +274,6 @@ class SignalEngine:
             else:
                 pcr_trend = "FLAT"
 
-            # Compute Max Pain across active strikes
             best_pain = None
             max_pain_strike = int(self.levels.get("atm_strike") or 0)
             sorted_st = sorted(strikes_oi.keys())
@@ -337,27 +336,30 @@ class SignalEngine:
         r = self.cfg.get("rules") or {}
         now = datetime.now(IST); hhmm = now.strftime("%H:%M"); td = now.strftime("%Y-%m-%d")
         ltp = float(exec_leg.get("ltp") or 0.0); ot = "PE" if side == "BUY PE" else "CE"
-        if r.get("drop_opt_reversal_noise", True) and reason in ("ATM PE Support Reversal","ATM CE Support Reversal","Straddle Sum Rejection"):
+        if r.get("drop_opt_reversal_noise", True) and reason in ("ATM PE Support Reversal", "ATM CE Support Reversal", "Straddle Sum Rejection"):
             return False, "Rule1: Reversal noise"
-        tmap={"15m ORB Breakout":"orb_3m","15m ORB Breakdown":"orb_3m","TZ Breakout":"tz_break","TZ Breakdown":"tz_break","TZ Retest Breakout":"tz_retest","TZ Retest Breakdown":"tz_retest","TZ Low Reversal":"tz_rev","TZ High Reversal":"tz_rev","ERZ CE Breakout":"erz_break","ERZ PE Breakout":"erz_break","ERZ PE Prev High Rejection":"erz_prev_high_rej","ERZ CE PrevHigh Rejection":"erz_prev_high_rej","ERZ CE Prev Low Reclaim":"erz_prev_low_rec","ERZ PE Prev Low Reclaim":"erz_prev_low_rec","BEP Low Reversal":"bep_rev","BEP High Reversal":"bep_rev","WZR Support Reversal":"wzr_rev","WZR Resistance Reversal":"wzr_rev","ATM CE Support Reversal":"atm_sup_rev","ATM PE Support Reversal":"atm_sup_rev","Straddle Sum Rejection":"straddle_rej"}
-        tk=tmap.get(reason)
-        if tk and not (self.cfg.get("triggers") or {}).get(tk,True): return False, f"Trigger OFF ({tk})"
-        if False:
-            return False, "Rule1: Reversal noise"
+        tmap = {"15m ORB Breakout": "orb_3m", "15m ORB Breakdown": "orb_3m", "TZ Breakout": "tz_break", "TZ Breakdown": "tz_break", "TZ Retest Breakout": "tz_retest", "TZ Retest Breakdown": "tz_retest", "TZ Low Reversal": "tz_rev", "TZ High Reversal": "tz_rev", "ERZ CE Breakout": "erz_break", "ERZ PE Breakout": "erz_break", "ERZ PE Prev High Rejection": "erz_prev_high_rej", "ERZ CE PrevHigh Rejection": "erz_prev_high_rej", "ERZ CE Prev Low Reclaim": "erz_prev_low_rec", "ERZ PE Prev Low Reclaim": "erz_prev_low_rec", "BEP Low Reversal": "bep_rev", "BEP High Reversal": "bep_rev", "WZR Support Reversal": "wzr_rev", "WZR Resistance Reversal": "wzr_rev", "ATM CE Support Reversal": "atm_sup_rev", "ATM PE Support Reversal": "atm_sup_rev", "Straddle Sum Rejection": "straddle_rej"}
+        tk = tmap.get(reason)
+        if tk and not (self.cfg.get("triggers") or {}).get(tk, True):
+            return False, f"Trigger OFF ({tk})"
         if r.get("smart_cooldown_bep_cap", True):
             blo, bhi = float(self.levels.get("bep_lower") or 0), float(self.levels.get("bep_upper") or 0)
-            if blo > 0 and bhi > 0 and not (blo <= spot <= bhi): return False, "Rule2: Outside BEP"
+            if blo > 0 and bhi > 0 and not (blo <= spot <= bhi):
+                return False, "Rule2: Outside BEP"
             ts = self.trader.get_today_trades()
             if ts and ts[0].get("status") == "CLOSED" and ts[0].get("exit_time"):
                 try:
-                    gs = (now - datetime.strptime(f"{td} {ts[0]['exit_time']}","%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)).total_seconds()
+                    gs = (now - datetime.strptime(f"{td} {ts[0]['exit_time']}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)).total_seconds()
                     if gs < 180 and (ts[0].get("exit_reason") == "TARGET_HIT" or ts[0].get("signal_type") == side):
                         return False, f"Rule2: Cooldown {int(gs)}s"
-                except Exception: pass
+                except Exception:
+                    pass
         if r.get("oi_basis_gate", True):
             pcr = float(self.levels.get("oi_pcr") or 0); pt = str(self.levels.get("oi_pcr_trend") or "FLAT")
-            if side == "BUY PE" and (pcr >= 1.0 or (live_fut - spot) > 75.0): return False, "Rule4: OI/Basis block PE"
-            if side == "BUY CE" and (0 < pcr < 0.72 and pt == "FALLING_BEAR"): return False, "Rule4: OI block CE"
+            if side == "BUY PE" and (pcr >= 1.0 or (live_fut - spot) > 75.0):
+                return False, "Rule4: OI/Basis block PE"
+            if side == "BUY CE" and (0 < pcr < 0.72 and pt == "FALLING_BEAR"):
+                return False, "Rule4: OI block CE"
         if r.get("option_prev_close_gate", True):
             li = (self.levels.get("instruments") or {}).get(f"ATM_{ot}") or {}
             pc = float(li.get("prev_close") or 0)
@@ -365,14 +367,19 @@ class SignalEngine:
                 return False, f"Rule5: {ot} <= PrevClose {pc:.1f}"
         if r.get("time_cutoff_min_premium", True):
             cut = "12:15" if str(self.levels.get("expiry") or "") == td else "13:45"
-            if hhmm > cut: return False, f"Rule6: Past {cut}"
-            if ltp < 85.0: return False, f"Rule6: LTP {ltp:.1f} < 85"
+            if hhmm > cut:
+                return False, f"Rule6: Past {cut}"
+            if ltp < 85.0:
+                return False, f"Rule6: LTP {ltp:.1f} < 85"
         if r.get("daily_circuit_breaker", True):
             cl = [t for t in reversed(self.trader.get_today_trades()) if t.get("status") == "CLOSED"]
             cum = pk = 0.0
-            for t in cl: cum += float(t.get("pnl") or 0); pk = max(pk, cum)
-            if pk >= 6000.0 and cum < 3500.0: return False, "Rule7: Daily profit lock"
-            if len(cl) >= 3 and all(float(t.get("pnl") or 0) <= -300.0 for t in cl[-3:]): return False, "Rule7: 3-SL halt"
+            for t in cl:
+                cum += float(t.get("pnl") or 0); pk = max(pk, cum)
+            if pk >= 6000.0 and cum < 3500.0:
+                return False, "Rule7: Daily profit lock"
+            if len(cl) >= 3 and all(float(t.get("pnl") or 0) <= -300.0 for t in cl[-3:]):
+                return False, "Rule7: 3-SL halt"
         return True, "OK"
 
     def evaluate_strategy(self):
@@ -415,7 +422,6 @@ class SignalEngine:
         ep_hist, ec_hist = list(self.hist_candles["ERZ_PE"]), list(self.hist_candles["ERZ_CE"])
         tz_hi, tz_lo = float(self.levels.get("tz_high") or 0), float(self.levels.get("tz_low") or 0)
 
-        # Track Traffic Zone breakouts and retests cleanly before signal evaluation
         if tz_hi > 0 and spot > tz_hi:
             self._tz_up_broken = True
         if tz_lo > 0 and spot < tz_lo:
@@ -453,7 +459,6 @@ class SignalEngine:
         bep_hi_rev = getattr(self, "_bep_hi_touched", False) and (not getattr(self, "_bep_hi_rev_traded", False)) and bep_hi > 0 and spot < (bep_hi - 20.0) and live_fut <= (spot + 10.0)
         bep_lo_rev = getattr(self, "_bep_lo_touched", False) and (not getattr(self, "_bep_lo_rev_traded", False)) and bep_lo > 0 and spot > (bep_lo + 20.0) and live_fut >= (spot - 10.0)
 
-        # 3-minute ATM CE/PE option-chart reversals (H/L BEP, Common ATM Mid, Straddle Sum, Prev H/L)
         bep_pts = float(self.levels.get("bep_points") or 0)
         s_mid = float(self.levels.get("straddle_mid") or 0)
         s_sum = float(self.levels.get("straddle_sum") or 0)
@@ -529,40 +534,55 @@ class SignalEngine:
 
         pe_erz_break = (pe_combo > 0 and erz_pe > pe_combo and live_fut < atm_strike and (tz_lo <= 0 or spot < tz_lo))
         ce_erz_break = (ce_combo > 0 and erz_ce > ce_combo and live_fut > atm_strike and (tz_hi <= 0 or spot > tz_hi))
-        if getattr(self,"_tz_lo_rev_traded",False) and tz_lo>0 and spot>(tz_lo+60): self._tz_lo_rev_traded=self._tz_lo_touched=False
-        if getattr(self,"_tz_hi_rev_traded",False) and tz_hi>0 and spot<(tz_hi-60): self._tz_hi_rev_traded=self._tz_hi_touched=False
-        if tz_lo>0 and tz_lo-15<=spot<=tz_lo+20: self._tz_lo_touched=True
-        if tz_hi>0 and tz_hi-20<=spot<=tz_hi+15: self._tz_hi_touched=True
-        tz_lo_rev=getattr(self,"_tz_lo_touched",False) and not getattr(self,"_tz_lo_rev_traded",False) and tz_lo>0 and tz_lo<spot<=(tz_lo+40) and spot_pat in ("BULL_MARUBOZU","BULL_ENGULF","HAMMER","BULL_BAR")
-        tz_hi_rev=getattr(self,"_tz_hi_touched",False) and not getattr(self,"_tz_hi_rev_traded",False) and tz_hi>0 and (tz_hi-40)<=spot<tz_hi and spot_pat in ("BEAR_MARUBOZU","BEAR_ENGULF","SHOOTING_STAR","BEAR_BAR")
-        ep_hi=float((inst_map.get("ERZ_PE") or {}).get("prev_high") or 0)
-        ec_hi=float((inst_map.get("ERZ_CE") or {}).get("prev_high") or 0)
-        erz_pe_hi_rej=bool(ep_hist and ep_hi>0 and id(ep_hist[-1])!=getattr(self,"_last_ep_rej_id",None) and ep_hist[-1].close<ep_hist[-1].open and ep_hist[-1].high>=ep_hi-5 and ep_hist[-1].close<ep_hi and spot_pat in ("BULL_MARUBOZU","BULL_ENGULF","HAMMER","BULL_BAR"))
-        if erz_pe_hi_rej: self._last_ep_rej_id=id(ep_hist[-1])
-        erz_ce_hi_rej=bool(ec_hist and ec_hi>0 and id(ec_hist[-1])!=getattr(self,"_last_ec_rej_id",None) and ec_hist[-1].close<ec_hist[-1].open and ec_hist[-1].high>=ec_hi-5 and ec_hist[-1].close<ec_hi and spot_pat in ("BEAR_MARUBOZU","BEAR_ENGULF","SHOOTING_STAR","BEAR_BAR"))
-        if erz_ce_hi_rej: self._last_ec_rej_id=id(ec_hist[-1])
-        ep_lo=float((inst_map.get("ERZ_PE") or {}).get("prev_low") or 0)
-        ec_lo=float((inst_map.get("ERZ_CE") or {}).get("prev_low") or 0)
-        erz_ce_lo_rec=bool(ec_hist and ec_lo>0 and id(ec_hist[-1])!=getattr(self,"_last_ec_rec_id",None) and ec_hist[-1].close>ec_hist[-1].open and ec_hist[-1].low<=ec_lo+5 and ec_hist[-1].close>ec_lo and spot_pat in ("BULL_MARUBOZU","BULL_ENGULF","HAMMER","BULL_BAR"))
-        if erz_ce_lo_rec: self._last_ec_rec_id=id(ec_hist[-1])
-        erz_pe_lo_rec=bool(ep_hist and ep_lo>0 and id(ep_hist[-1])!=getattr(self,"_last_ep_rec_id",None) and ep_hist[-1].close>ep_hist[-1].open and ep_hist[-1].low<=ep_lo+5 and ep_hist[-1].close>ep_lo and spot_pat in ("BEAR_MARUBOZU","BEAR_ENGULF","SHOOTING_STAR","BEAR_BAR"))
-        if erz_pe_lo_rec: self._last_ep_rec_id=id(ep_hist[-1])
+        if getattr(self, "_tz_lo_rev_traded", False) and tz_lo > 0 and spot > (tz_lo + 60):
+            self._tz_lo_rev_traded = self._tz_lo_touched = False
+        if getattr(self, "_tz_hi_rev_traded", False) and tz_hi > 0 and spot < (tz_hi - 60):
+            self._tz_hi_rev_traded = self._tz_hi_touched = False
+        if tz_lo > 0 and tz_lo - 15 <= spot <= tz_lo + 20:
+            self._tz_lo_touched = True
+        if tz_hi > 0 and tz_hi - 20 <= spot <= tz_hi + 15:
+            self._tz_hi_touched = True
+        tz_lo_rev = getattr(self, "_tz_lo_touched", False) and not getattr(self, "_tz_lo_rev_traded", False) and tz_lo > 0 and tz_lo < spot <= (tz_lo + 40) and spot_pat in ("BULL_MARUBOZU", "BULL_ENGULF", "HAMMER", "BULL_BAR")
+        tz_hi_rev = getattr(self, "_tz_hi_touched", False) and not getattr(self, "_tz_hi_rev_traded", False) and tz_hi > 0 and (tz_hi - 40) <= spot < tz_hi and spot_pat in ("BEAR_MARUBOZU", "BEAR_ENGULF", "SHOOTING_STAR", "BEAR_BAR")
+        ep_hi = float((inst_map.get("ERZ_PE") or {}).get("prev_high") or 0)
+        ec_hi = float((inst_map.get("ERZ_CE") or {}).get("prev_high") or 0)
+        erz_pe_hi_rej = bool(ep_hist and ep_hi > 0 and id(ep_hist[-1]) != getattr(self, "_last_ep_rej_id", None) and ep_hist[-1].close < ep_hist[-1].open and ep_hist[-1].high >= ep_hi - 5 and ep_hist[-1].close < ep_hi and spot_pat in ("BULL_MARUBOZU", "BULL_ENGULF", "HAMMER", "BULL_BAR"))
+        if erz_pe_hi_rej:
+            self._last_ep_rej_id = id(ep_hist[-1])
+        erz_ce_hi_rej = bool(ec_hist and ec_hi > 0 and id(ec_hist[-1]) != getattr(self, "_last_ec_rej_id", None) and ec_hist[-1].close < ec_hist[-1].open and ec_hist[-1].high >= ec_hi - 5 and ec_hist[-1].close < ec_hi and spot_pat in ("BEAR_MARUBOZU", "BEAR_ENGULF", "SHOOTING_STAR", "BEAR_BAR"))
+        if erz_ce_hi_rej:
+            self._last_ec_rej_id = id(ec_hist[-1])
+        ep_lo = float((inst_map.get("ERZ_PE") or {}).get("prev_low") or 0)
+        ec_lo = float((inst_map.get("ERZ_CE") or {}).get("prev_low") or 0)
+        erz_ce_lo_rec = bool(ec_hist and ec_lo > 0 and id(ec_hist[-1]) != getattr(self, "_last_ec_rec_id", None) and ec_hist[-1].close > ec_hist[-1].open and ec_hist[-1].low <= ec_lo + 5 and ec_hist[-1].close > ec_lo and spot_pat in ("BULL_MARUBOZU", "BULL_ENGULF", "HAMMER", "BULL_BAR"))
+        if erz_ce_lo_rec:
+            self._last_ec_rec_id = id(ec_hist[-1])
+        erz_pe_lo_rec = bool(ep_hist and ep_lo > 0 and id(ep_hist[-1]) != getattr(self, "_last_ep_rec_id", None) and ep_hist[-1].close > ep_hist[-1].open and ep_hist[-1].low <= ep_lo + 5 and ep_hist[-1].close > ep_lo and spot_pat in ("BEAR_MARUBOZU", "BEAR_ENGULF", "SHOOTING_STAR", "BEAR_BAR"))
+        if erz_pe_lo_rec:
+            self._last_ep_rec_id = id(ep_hist[-1])
 
         if in_window and not open_trade and cooldown_ok and (not wzr_lo_floor_mute) and (self.upper_bep_absorbed or pe_erz_break or tz_pe_break or tz_pe_bounce or bep_hi_rev or wzr_hi_rev or opt_pe_sup_rev or opt_ce_rej_rev or tz_hi_rev or erz_ce_hi_rej or erz_pe_lo_rec) and self.pe_state != "TRIGGERED":
             reason = ("WZR Resistance Reversal" if wzr_hi_rev else "ERZ CE PrevHigh Rejection" if erz_ce_hi_rej else "ERZ PE Prev Low Reclaim" if erz_pe_lo_rec else "TZ High Reversal" if tz_hi_rev else "Straddle Sum Rejection" if opt_ce_rej_rev else "ATM PE Support Reversal" if opt_pe_sup_rev else "BEP High Reversal" if bep_hi_rev else "TZ Retest Breakdown" if tz_pe_bounce else "TZ Breakdown" if tz_pe_break else "15m ORB Breakdown" if self.upper_bep_absorbed else "ERZ PE Breakout")
             pe_brk = round(ep_hist[-1].high, 2) if ep_hist else erz_pe
             self.pe_state, self.upper_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY PE"
-            if wzr_hi_rev: self._wzr_hi_rev_traded = True
-            elif tz_hi_rev: self._tz_hi_rev_traded = True
-            elif bep_hi_rev: self._bep_hi_rev_traded = True
-            else: self._tz_dn_traded = True
+            if wzr_hi_rev:
+                self._wzr_hi_rev_traded = True
+            elif tz_hi_rev:
+                self._tz_hi_rev_traded = True
+            elif bep_hi_rev:
+                self._bep_hi_rev_traded = True
+            else:
+                self._tz_dn_traded = True
             if tz_pe_bounce:
                 self._tz_dn_retest = False
             self.trader.log_event("SIGNAL", f"BUY PE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ PE {erz_pe:.2f}")
             exec_leg = self._resolve_live_exec_leg("PE", spot)
             exec_ltp = exec_leg["ltp"]
             ok7, w7 = self._passes_7_rules("BUY PE", reason, spot, live_fut, exec_leg)
-            if not ok7: self.trader.log_event("FILTER", f"Blocked PE ({reason}): {w7}"); return
+            if not ok7:
+                self.pe_state = "IDLE"
+                self.trader.log_event("FILTER", f"Blocked PE ({reason}): {w7}")
+                return
             trade = self.trader.open_trade(
                 "BUY PE", "PE", exec_leg["strike"], exec_leg["security_id"], exec_ltp,
                 meta={
@@ -587,17 +607,24 @@ class SignalEngine:
             reason = ("WZR Support Reversal" if wzr_lo_rev else "ERZ PE Prev High Rejection" if erz_pe_hi_rej else "ERZ CE Prev Low Reclaim" if erz_ce_lo_rec else "TZ Low Reversal" if tz_lo_rev else "Straddle Sum Rejection" if opt_pe_rej_rev else "ATM CE Support Reversal" if opt_ce_sup_rev else "BEP Low Reversal" if bep_lo_rev else "TZ Retest Breakout" if tz_ce_bounce else "TZ Breakout" if tz_ce_break else "15m ORB Breakout" if self.lower_bep_absorbed else "ERZ CE Breakout")
             ce_brk = round(ec_hist[-1].high, 2) if ec_hist else erz_ce
             self.ce_state, self.lower_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY CE"
-            if wzr_lo_rev: self._wzr_lo_rev_traded = True
-            elif tz_lo_rev: self._tz_lo_rev_traded = True
-            elif bep_lo_rev: self._bep_lo_rev_traded = True
-            else: self._tz_up_traded = True
+            if wzr_lo_rev:
+                self._wzr_lo_rev_traded = True
+            elif tz_lo_rev:
+                self._tz_lo_rev_traded = True
+            elif bep_lo_rev:
+                self._bep_lo_rev_traded = True
+            else:
+                self._tz_up_traded = True
             if tz_ce_bounce:
                 self._tz_up_retest = False
             self.trader.log_event("SIGNAL", f"BUY CE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ CE {erz_ce:.2f}")
             exec_leg = self._resolve_live_exec_leg("CE", spot)
             exec_ltp = exec_leg["ltp"]
             ok7, w7 = self._passes_7_rules("BUY CE", reason, spot, live_fut, exec_leg)
-            if not ok7: self.trader.log_event("FILTER", f"Blocked CE ({reason}): {w7}"); return
+            if not ok7:
+                self.ce_state = "IDLE"
+                self.trader.log_event("FILTER", f"Blocked CE ({reason}): {w7}")
+                return
             trade = self.trader.open_trade(
                 "BUY CE", "CE", exec_leg["strike"], exec_leg["security_id"], exec_ltp,
                 meta={
@@ -654,8 +681,8 @@ class SignalEngine:
                             ltp = float(val["last_price"])
                             self.prices[key] = ltp
                             self._update_3m_candles(key, ltp, self.cum_vols.get(key, 0))
-                self.last_tick_time = datetime.now(IST).strftime("%H:%M:%S")
-                self.evaluate_strategy()
+                            self.last_tick_time = datetime.now(IST).strftime("%H:%M:%S")
+                            self.evaluate_strategy()
         except Exception:
             pass
 
@@ -807,10 +834,10 @@ class SignalEngine:
         if open_trade:
             cur_ltp = self.prices.get(f"EXEC_{open_trade['option_type']}") or self.prices.get(f"ATM_{open_trade['option_type']}", open_trade["entry_price"])
             unrealized_pnl = round((cur_ltp - open_trade["entry_price"]) * open_trade["qty"], 2)
-            for t in trades:
-                if t["id"] == open_trade["id"] and t["status"] == "OPEN":
-                    t["pnl"] = unrealized_pnl
-                    t["live_ltp"] = cur_ltp
+        for t in trades:
+            if t["id"] == open_trade["id"] and t["status"] == "OPEN":
+                t["pnl"] = unrealized_pnl
+                t["live_ltp"] = cur_ltp
         live_bars = {k: c.to_dict() for k, c in self.cur_candles.items()}
         return {
             "time": datetime.now(IST).strftime("%H:%M:%S"),
