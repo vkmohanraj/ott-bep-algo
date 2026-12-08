@@ -75,6 +75,10 @@ class SignalEngine:
         self.atm_pe_session_high = 0.0
         self._force_resubscribe = False
         self._rolling_atm = False
+        self._reject_until = {}
+        self._exec_leg_cache = {}
+        self._reject_until = {}
+        self._exec_leg_cache = {}
 
     def _roll_intraday_atm(self, new_atm: int, live_fut: float):
         try:
@@ -180,6 +184,24 @@ class SignalEngine:
         exec_key = f"EXEC_{opt_type}"
         fallback_leg = self.levels["instruments"][f"ATM_{opt_type}"]
         fallback_ltp = float(self.prices.get(f"ATM_{opt_type}", 0.0))
+        if int(fallback_leg.get("strike") or 0) == target_strike and fallback_ltp > 0:
+            return {"strike": target_strike, "security_id": fallback_leg["security_id"], "ltp": fallback_ltp}
+
+        # Fast path: zero HTTP calls when target strike matches already-subscribed ATM leg
+        if int(fallback_leg.get("strike") or 0) == target_strike and fallback_ltp > 0:
+            return {"strike": target_strike, "security_id": fallback_leg["security_id"], "ltp": fallback_ltp}
+
+        # Fast path: if EXEC leg already subscribed for target_strike with live price
+        cur_exec = self.levels["instruments"].get(exec_key)
+        cur_exec_ltp = float(self.prices.get(exec_key, 0.0))
+        if cur_exec and int(cur_exec.get("strike") or 0) == target_strike and cur_exec_ltp > 0:
+            return {"strike": target_strike, "security_id": cur_exec["security_id"], "ltp": cur_exec_ltp}
+
+        now_ts = datetime.now(IST).timestamp()
+        ckey = (opt_type, target_strike)
+        cached = self._exec_leg_cache.get(ckey)
+        if cached and (now_ts - cached[0]) < 10.0:
+            return dict(cached[1])
 
         try:
             headers = get_headers(self.cfg)
@@ -187,7 +209,7 @@ class SignalEngine:
                 "https://api.dhan.co/v2/optionchain",
                 headers=headers,
                 json={"UnderlyingScrip": 13, "UnderlyingSeg": "IDX_I", "Expiry": self.levels["expiry"]},
-                timeout=6,
+                timeout=4,
             )
             if r.status_code == 200:
                 oc = r.json().get("data", {}).get("oc", {})
@@ -204,7 +226,7 @@ class SignalEngine:
                             "https://api.dhan.co/v2/marketfeed/ltp",
                             headers=headers,
                             json={"NSE_FNO": [int(sec_id)]},
-                            timeout=4,
+                            timeout=3,
                         )
                         if lr.status_code == 200:
                             ltp = float(lr.json().get("data", {}).get("NSE_FNO", {}).get(sec_id, {}).get("last_price") or 0.0)
@@ -219,11 +241,15 @@ class SignalEngine:
                         self.sec_to_key = {v["security_id"]: k for k, v in self.levels["instruments"].items()}
                         self.prices[exec_key] = ltp
                         self._force_resubscribe = True
-                        return {"strike": target_strike, "security_id": sec_id, "ltp": ltp}
+                        res = {"strike": target_strike, "security_id": sec_id, "ltp": ltp}
+                        self._exec_leg_cache[ckey] = (now_ts, res)
+                        return dict(res)
         except Exception as e:
             self.trader.log_event("WARN", f"Live strike lookup fallback ({target_strike} {opt_type}): {e}")
 
-        return {"strike": fallback_leg["strike"], "security_id": fallback_leg["security_id"], "ltp": fallback_ltp}
+        res = {"strike": fallback_leg["strike"], "security_id": fallback_leg["security_id"], "ltp": fallback_ltp}
+        self._exec_leg_cache[ckey] = (now_ts, res)
+        return res
 
     def _poll_option_chain_oi(self, force: bool = False):
         now_ts = datetime.now(IST).timestamp()
@@ -473,7 +499,8 @@ class SignalEngine:
             self._tz_dn_retest = True
 
         in_window = self._in_trade_window()
-        cooldown_ok = datetime.now(IST).timestamp() >= getattr(self, "_cooldown_until", 0)
+        now_ts = datetime.now(IST).timestamp()
+        cooldown_ok = now_ts >= getattr(self, "_cooldown_until", 0)
 
         pe_combo = max(float(self.levels.get("prev_erz_pe_iv") or 0), float(self.levels.get("today_erz_pe_iv") or 0))
         ce_combo = max(float(self.levels.get("prev_erz_ce_iv") or 0), float(self.levels.get("today_erz_ce_iv") or 0))
@@ -533,7 +560,7 @@ class SignalEngine:
                 if ap_c.close > ap_c.open and any(ap_c.low <= lv * 1.01 and ap_c.close > lv for lv in pe_sup_lvls):
                     opt_pe_sup_rev = True
                     self._last_ap_rev_id = id(ap_c)
-                elif ap_c.close < ap_c.open and any(ap_c.high >= lv * 0.99 and ac_c.close < lv for lv in pe_res_lvls):
+                elif ap_c.close < ap_c.open and any(ap_c.high >= lv * 0.99 and ap_c.close < lv for lv in pe_res_lvls):
                     opt_pe_rej_rev = True
                     self._last_ap_rev_id = id(ap_c)
 
@@ -637,6 +664,20 @@ class SignalEngine:
 
         if in_window and not open_trade and cooldown_ok and (not wzr_lo_floor_mute) and (self.upper_bep_absorbed or pe_erz_break or tz_pe_break or tz_pe_bounce or bep_hi_rev or wzr_hi_rev or opt_pe_sup_rev or opt_ce_rej_rev or tz_hi_rev or erz_ce_hi_rej or erz_pe_lo_rec or bool(piv_pe_reason)) and self.pe_state != "TRIGGERED":
             reason = (piv_pe_reason if piv_pe_reason else "WZR Resistance Reversal" if wzr_hi_rev else "ERZ CE PrevHigh Rejection" if erz_ce_hi_rej else "ERZ PE Prev Low Reclaim" if erz_pe_lo_rec else "TZ High Reversal" if tz_hi_rev else "Straddle Sum Rejection" if opt_ce_rej_rev else "ATM PE Support Reversal" if opt_pe_sup_rev else "BEP High Reversal" if bep_hi_rev else "TZ Retest Breakdown" if tz_pe_bounce else "TZ Breakdown" if tz_pe_break else "15m ORB Breakdown" if self.upper_bep_absorbed else "ERZ PE Breakout")
+            if now_ts < self._reject_until.get(("BUY PE", reason), 0.0):
+                self.trader.on_tick(self.prices)
+                return
+            exec_leg = self._resolve_live_exec_leg("PE", spot)
+            exec_ltp = exec_leg["ltp"]
+            ok7, w7 = self._passes_7_rules("BUY PE", reason, spot, live_fut, exec_leg)
+            if not ok7:
+                self.pe_state = "IDLE"
+                self._reject_until[("BUY PE", reason)] = now_ts + 15.0
+                self.trader.log_event("FILTER", f"Blocked PE ({reason}): {w7}")
+                self.trader.on_tick(self.prices)
+                return
+            if datetime.now(IST).timestamp() < getattr(self, "_reject_until", {}).get(("BUY PE", reason), 0.0):
+                self.trader.on_tick(self.prices); return
             pe_brk = round(ep_hist[-1].high, 2) if ep_hist else erz_pe
             self.pe_state, self.upper_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY PE"
             if piv_pe_reason:
@@ -653,13 +694,6 @@ class SignalEngine:
             if tz_pe_bounce:
                 self._tz_dn_retest = False
             self.trader.log_event("SIGNAL", f"BUY PE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ PE {erz_pe:.2f}")
-            exec_leg = self._resolve_live_exec_leg("PE", spot)
-            exec_ltp = exec_leg["ltp"]
-            ok7, w7 = self._passes_7_rules("BUY PE", reason, spot, live_fut, exec_leg)
-            if not ok7:
-                self.pe_state = "IDLE"
-                self.trader.log_event("FILTER", f"Blocked PE ({reason}): {w7}")
-                return
             trade = self.trader.open_trade(
                 "BUY PE", "PE", exec_leg["strike"], exec_leg["security_id"], exec_ltp,
                 meta={
@@ -682,6 +716,20 @@ class SignalEngine:
 
         if in_window and not open_trade and cooldown_ok and (not wzr_hi_ceil_mute) and (self.lower_bep_absorbed or ce_erz_break or tz_ce_break or tz_ce_bounce or bep_lo_rev or wzr_lo_rev or opt_ce_sup_rev or opt_pe_rej_rev or tz_lo_rev or erz_pe_hi_rej or erz_ce_lo_rec or bool(piv_ce_reason)) and self.ce_state != "TRIGGERED":
             reason = (piv_ce_reason if piv_ce_reason else "WZR Support Reversal" if wzr_lo_rev else "ERZ PE Prev High Rejection" if erz_pe_hi_rej else "ERZ CE Prev Low Reclaim" if erz_ce_lo_rec else "TZ Low Reversal" if tz_lo_rev else "Straddle Sum Rejection" if opt_pe_rej_rev else "ATM CE Support Reversal" if opt_ce_sup_rev else "BEP Low Reversal" if bep_lo_rev else "TZ Retest Breakout" if tz_ce_bounce else "TZ Breakout" if tz_ce_break else "15m ORB Breakout" if self.lower_bep_absorbed else "ERZ CE Breakout")
+            if now_ts < self._reject_until.get(("BUY CE", reason), 0.0):
+                self.trader.on_tick(self.prices)
+                return
+            exec_leg = self._resolve_live_exec_leg("CE", spot)
+            exec_ltp = exec_leg["ltp"]
+            ok7, w7 = self._passes_7_rules("BUY CE", reason, spot, live_fut, exec_leg)
+            if not ok7:
+                self.ce_state = "IDLE"
+                self._reject_until[("BUY CE", reason)] = now_ts + 15.0
+                self.trader.log_event("FILTER", f"Blocked CE ({reason}): {w7}")
+                self.trader.on_tick(self.prices)
+                return
+            if datetime.now(IST).timestamp() < getattr(self, "_reject_until", {}).get(("BUY CE", reason), 0.0):
+                self.trader.on_tick(self.prices); return
             ce_brk = round(ec_hist[-1].high, 2) if ec_hist else erz_ce
             self.ce_state, self.lower_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY CE"
             if piv_ce_reason:
@@ -698,13 +746,6 @@ class SignalEngine:
             if tz_ce_bounce:
                 self._tz_up_retest = False
             self.trader.log_event("SIGNAL", f"BUY CE! {reason} | {market_sentiment} | Spot {spot:.2f} ({spot_pat}) | ERZ CE {erz_ce:.2f}")
-            exec_leg = self._resolve_live_exec_leg("CE", spot)
-            exec_ltp = exec_leg["ltp"]
-            ok7, w7 = self._passes_7_rules("BUY CE", reason, spot, live_fut, exec_leg)
-            if not ok7:
-                self.ce_state = "IDLE"
-                self.trader.log_event("FILTER", f"Blocked CE ({reason}): {w7}")
-                return
             trade = self.trader.open_trade(
                 "BUY CE", "CE", exec_leg["strike"], exec_leg["security_id"], exec_ltp,
                 meta={
