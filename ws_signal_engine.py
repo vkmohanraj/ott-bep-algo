@@ -956,7 +956,7 @@ class SignalEngine:
             cur_ltp = self.prices.get(f"EXEC_{open_trade['option_type']}") or self.prices.get(f"ATM_{open_trade['option_type']}", open_trade["entry_price"])
             unrealized_pnl = round((cur_ltp - open_trade["entry_price"]) * open_trade["qty"], 2)
         for t in trades:
-            if t["id"] == open_trade["id"] and t["status"] == "OPEN":
+            if open_trade and t["id"] == open_trade["id"] and t["status"] == "OPEN":
                 t["pnl"] = unrealized_pnl
                 t["live_ltp"] = cur_ltp
         live_bars = {k: c.to_dict() for k, c in self.cur_candles.items()}
