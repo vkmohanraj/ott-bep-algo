@@ -394,6 +394,18 @@ class SignalEngine:
                 return False, "Rule4: OI/Basis block PE"
             if side == "BUY CE" and (0 < pcr < 0.72 and pt == "FALLING_BEAR"):
                 return False, "Rule4: OI block CE"
+            sp_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
+            brk_reasons = ("15m ORB Breakout", "15m ORB Breakdown", "TZ Breakout", "TZ Breakdown", "TZ Retest Breakout", "TZ Retest Breakdown", "ERZ CE Breakout", "ERZ PE Breakout")
+            bear_pats = ("BEAR_MARUBOZU", "BEAR_BAR", "BEAR_ENGULF", "SHOOTING_STAR")
+            bull_pats = ("BULL_MARUBOZU", "BULL_BAR", "BULL_ENGULF", "HAMMER")
+            if side == "BUY PE" and reason in brk_reasons and sp_pat in bull_pats:
+                return False, f"Rule4: PE breakout on {sp_pat}"
+            if side == "BUY PE" and reason in ("Pivot R1 Rejection", "Pivot R2 Rejection", "Pivot R3 Rejection", "Pivot R4 Rejection") and pt == "UNWINDING_UP":
+                return False, "Rule4: Pivot PE vs UNWINDING_UP"
+            if side == "BUY CE" and reason in brk_reasons and sp_pat in bear_pats:
+                return False, f"Rule4: CE breakout on {sp_pat}"
+            if side == "BUY CE" and hhmm >= "11:30" and (pt == "FALLING_BEAR" or sp_pat in bear_pats):
+                return False, f"Rule4: PM CE block ({pt}/{sp_pat})"
         if r.get("option_prev_close_gate", True):
             li = (self.levels.get("instruments") or {}).get(f"ATM_{ot}") or {}
             pc = float(li.get("prev_close") or 0)
@@ -412,8 +424,8 @@ class SignalEngine:
             cum = pk = 0.0
             for t in cl:
                 cum += float(t.get("pnl") or 0); pk = max(pk, cum)
-            if pk >= 6000.0 and cum < 3500.0:
-                return False, "Rule7: Daily profit lock"
+            if pk >= 6000.0 and (pk - cum) >= 2500.0:
+                return False, f"Rule7: Peak lock (peak {pk:.0f}, net {cum:.0f})"
             if len(cl) >= 3 and all(float(t.get("pnl") or 0) <= -300.0 for t in cl[-3:]):
                 return False, "Rule7: 3-SL halt"
         if r.get("sideways_bep_decay_gate", True):
