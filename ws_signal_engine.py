@@ -366,6 +366,39 @@ class SignalEngine:
         except Exception:
             pass
 
+    def _erz_mid_confirmation(self, side: str):
+        ac_p = float(self.prices.get("ATM_CE") or 0.0)
+        ap_p = float(self.prices.get("ATM_PE") or 0.0)
+        ec_p = float(self.prices.get("ERZ_CE") or 0.0)
+        ep_p = float(self.prices.get("ERZ_PE") or 0.0)
+        mid_p = float(self.levels.get("straddle_mid") or 0.0)
+        if mid_p <= 0 and ac_p > 0 and ap_p > 0:
+            mid_p = round((ac_p + ap_p) / 2.0, 2)
+        if mid_p <= 0 or ac_p <= 0 or ap_p <= 0:
+            return True, "OK"
+        if ac_p > mid_p and ap_p > mid_p:
+            return False, f"MidStalemate: Both CE({ac_p:.1f}) & PE({ap_p:.1f}) > Mid({mid_p:.1f})"
+        inst_map = self.levels.get("instruments") or {}
+        ec_lo = float((inst_map.get("ERZ_CE") or {}).get("prev_low") or 0.0)
+        ep_lo = float((inst_map.get("ERZ_PE") or {}).get("prev_low") or 0.0)
+        ec_ref = max(float(self.levels.get("today_erz_ce_iv") or 0.0), float(self.levels.get("prev_erz_ce_iv") or 0.0), ec_lo)
+        ep_ref = max(float(self.levels.get("today_erz_pe_iv") or 0.0), float(self.levels.get("prev_erz_pe_iv") or 0.0), ep_lo)
+        if side == "BUY PE":
+            if ap_p < mid_p:
+                return False, f"MidConfirm: PE({ap_p:.1f}) < Mid({mid_p:.1f})"
+            if ac_p > mid_p:
+                return False, f"MidConfirm: CE({ac_p:.1f}) > Mid({mid_p:.1f}) not losing"
+            if ep_p > 0 and ep_ref > 0 and ep_p < ep_ref:
+                return False, f"ERZ+Mid: ERZ_PE({ep_p:.1f}) < EdgeRef({ep_ref:.1f})"
+        elif side == "BUY CE":
+            if ac_p < mid_p:
+                return False, f"MidConfirm: CE({ac_p:.1f}) < Mid({mid_p:.1f})"
+            if ap_p > mid_p:
+                return False, f"MidConfirm: PE({ap_p:.1f}) > Mid({mid_p:.1f}) not losing"
+            if ec_p > 0 and ec_ref > 0 and ec_p < ec_ref:
+                return False, f"ERZ+Mid: ERZ_CE({ec_p:.1f}) < EdgeRef({ec_ref:.1f})"
+        return True, "OK"
+
     def _passes_7_rules(self, side: str, reason: str, spot: float, live_fut: float, exec_leg: dict):
         r = self.cfg.get("rules") or {}
         now = datetime.now(IST); hhmm = now.strftime("%H:%M"); td = now.strftime("%Y-%m-%d")
@@ -474,6 +507,10 @@ class SignalEngine:
                     return False, f"Rule10: ATM CE {ac_p:.1f} <= Opp PE High {pe_hi:.1f}"
                 if side == "BUY PE" and ce_hi > 0 and ap_p <= ce_hi:
                     return False, f"Rule10: ATM PE {ap_p:.1f} <= Opp CE High {ce_hi:.1f}"
+        if r.get("erz_mid_confirm_gate", True):
+            ok_em, w_em = self._erz_mid_confirmation(side)
+            if not ok_em:
+                return False, f"Rule11: {w_em}"
         return True, "OK"
 
     def evaluate_strategy(self):
