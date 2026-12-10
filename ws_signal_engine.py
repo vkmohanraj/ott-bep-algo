@@ -394,6 +394,13 @@ class SignalEngine:
                 return False, "Rule4: OI/Basis block PE"
             if side == "BUY CE" and (0 < pcr < 0.72 and pt == "FALLING_BEAR"):
                 return False, "Rule4: OI block CE"
+            cw = float(self.levels.get("oi_call_wall") or 0); pw = float(self.levels.get("oi_put_wall") or 0)
+            brk_r = ("15m ORB Breakout", "15m ORB Breakdown", "TZ Breakout", "TZ Breakdown", "TZ Retest Breakout", "TZ Retest Breakdown", "ERZ CE Breakout", "ERZ PE Breakout")
+            if reason in brk_r:
+                if side == "BUY CE" and cw > 0 and 0 < (cw - spot) <= 15.0:
+                    return False, f"Rule4: CE near CallWall {cw:.0f}"
+                if side == "BUY PE" and pw > 0 and 0 < (spot - pw) <= 15.0:
+                    return False, f"Rule4: PE near PutWall {pw:.0f}"
             sp_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
             brk_reasons = ("15m ORB Breakout", "15m ORB Breakdown", "TZ Breakout", "TZ Breakdown", "TZ Retest Breakout", "TZ Retest Breakdown", "ERZ CE Breakout", "ERZ PE Breakout")
             bear_pats = ("BEAR_MARUBOZU", "BEAR_BAR", "BEAR_ENGULF", "SHOOTING_STAR")
