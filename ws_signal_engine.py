@@ -400,6 +400,26 @@ class SignalEngine:
         return True, "OK"
 
     def _passes_7_rules(self, side: str, reason: str, spot: float, live_fut: float, exec_leg: dict):
+        r_cfg = self.cfg.get("rules", {}) if isinstance(self.cfg, dict) else {}
+        if r_cfg.get("trim_noisy_reversals", True):
+            rev_setups = {
+                "BEP Low Reversal", "TZ Low Reversal", "Pivot S1 Reversal",
+                "Pivot S2 Reversal", "Pivot S3 Reversal", "Pivot S4 Reversal",
+                "ERZ CE Prev Low Reclaim", "ATM CE Support Reversal",
+                "BEP High Reversal", "Pivot R1 Rejection", "Pivot R2 Rejection",
+                "Pivot R3 Rejection", "Pivot R4 Rejection", "ERZ PE Prev Low Reclaim",
+                "ATM PE Support Reversal"
+            }
+            if reason in rev_setups:
+                pcr_v = float(self.oi.get("pcr") or 0.0)
+                bep_v = float(self.levels.get("bep_points") or 0.0)
+                ac_v = float(self.prices.get("ATM_CE") or 0.0)
+                ap_v = float(self.prices.get("ATM_PE") or 0.0)
+                if side == "BUY CE" and ((0 < pcr_v < 0.85) or (bep_v > 0 and ap_v > bep_v)):
+                    return False, f"CoreTrim: Block {reason} against bear/PE pressure (PCR={pcr_v:.2f}, PE={ap_v:.1f})"
+                if side == "BUY PE" and ((pcr_v > 1.15) or (bep_v > 0 and ac_v > bep_v)):
+                    return False, f"CoreTrim: Block {reason} against bull/CE pressure (PCR={pcr_v:.2f}, CE={ac_v:.1f})"
+
         r = self.cfg.get("rules") or {}
         now = datetime.now(IST); hhmm = now.strftime("%H:%M"); td = now.strftime("%Y-%m-%d")
         ltp = float(exec_leg.get("ltp") or 0.0); ot = "PE" if side == "BUY PE" else "CE"
