@@ -394,6 +394,14 @@ class SignalEngine:
                 return False, "Rule4: OI/Basis block PE"
             if side == "BUY CE" and (0 < pcr < 0.72 and pt == "FALLING_BEAR"):
                 return False, "Rule4: OI block CE"
+            bep_pts = float(self.levels.get("bep_points") or 0)
+            s_mid = float(self.levels.get("straddle_mid") or 0)
+            ac_p = float(self.prices.get("ATM_CE") or 0)
+            ap_p = float(self.prices.get("ATM_PE") or 0)
+            if side == "BUY CE" and bep_pts > 0 and ap_p > bep_pts and ac_p < s_mid:
+                return False, f"Rule4: CE {ac_p:.1f} < Mid {s_mid:.1f} while PE {ap_p:.1f} > BEP {bep_pts:.0f}"
+            if side == "BUY PE" and bep_pts > 0 and ac_p > bep_pts and ap_p < s_mid:
+                return False, f"Rule4: PE {ap_p:.1f} < Mid {s_mid:.1f} while CE {ac_p:.1f} > BEP {bep_pts:.0f}"
             cw = float(self.levels.get("oi_call_wall") or 0); pw = float(self.levels.get("oi_put_wall") or 0)
             brk_r = ("15m ORB Breakout", "15m ORB Breakdown", "TZ Breakout", "TZ Breakdown", "TZ Retest Breakout", "TZ Retest Breakdown", "ERZ CE Breakout", "ERZ PE Breakout")
             if reason in brk_r:
