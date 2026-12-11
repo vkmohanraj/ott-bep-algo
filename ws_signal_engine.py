@@ -293,7 +293,7 @@ class SignalEngine:
                     strikes_oi[st] = (c_oi, p_oi)
 
             pcr = round(tot_pe_oi / tot_ce_oi, 2) if tot_ce_oi > 0 else 0.0
-            chg_pcr = round(chg_pe_oi / chg_ce_oi, 2) if chg_ce_oi > 0 else 0.0
+            chg_pcr = round(chg_pe_oi / chg_ce_oi, 2) if chg_ce_oi > 0 else (5.0 if chg_pe_oi > 0 else 0.0)
 
             hist = getattr(self, "_chg_pcr_hist", [])
             hist.append(chg_pcr)
