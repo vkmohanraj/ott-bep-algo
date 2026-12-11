@@ -117,7 +117,38 @@
     <div id="oiBox" style="display:flex;flex-wrap:wrap;gap:14px;font-size:13px;">Waiting for Option Chain OI snapshot...</div>
   </div>
 
-  <div class="card" style="margin-bottom:14px;">
+  
+    <div class="card" id="oiPcrChartCard">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <div class="card-title" style="margin:0;">CHANGE-IN-OI PCR</div>
+        <div id="oiPcrTime" style="font-size:12px;color:var(--muted);">at --:--</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+        <div id="oiPcrVal" style="font-size:28px;font-weight:700;color:#22c55e;">--</div>
+        <span id="oiPcrBadge" class="badge bg-amber">WAITING</span>
+      </div>
+      <canvas id="oiPcrCanvas" style="width:100%;height:175px;display:block;"></canvas>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px;">
+        Puts &divide; calls, counting only OI added since the open. The shaded band is the 0.7&ndash;1.3 sideways zone.
+      </div>
+    </div>
+
+    <div class="card" id="oiAddedChartCard">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <div class="card-title" style="margin:0;">OI ADDED &middot; CALLS VS PUTS</div>
+        <div id="oiAddedTime" style="font-size:12px;color:var(--muted);">at --:--</div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;font-size:12px;">
+        <div style="display:flex;gap:12px;align-items:center;">
+          <span><span style="color:#ef4444;">&#9679;</span> Calls <strong id="oiCallsVal" style="color:#ef4444;">--</strong></span>
+          <span><span style="color:#22c55e;">&#9679;</span> Puts <strong id="oiPutsVal" style="color:#22c55e;">--</strong></span>
+        </div>
+        <div id="oiDiffVal" style="font-weight:600;color:#22c55e;">--</div>
+      </div>
+      <canvas id="oiAddedCanvas" style="width:100%;height:175px;display:block;"></canvas>
+    </div>
+
+<div class="card" style="margin-bottom:14px;">
     <div class="label" style="margin-bottom:8px;">PAPER TRADES (TODAY)</div>
     <div style="overflow-x:auto;">
       <table>
@@ -429,6 +460,196 @@
         `<div>[${l.ts}] <strong>${l.level}</strong>: ${l.message}</div>`
       ).join('');
     };
+  
+    // --- Intraday OI Charts (Change-in-OI PCR & OI Added Calls vs Puts) ---
+    function _tsToMin(ts) {
+      if (!ts) return 555;
+      const p = String(ts).split(':');
+      return (parseInt(p[0] || 9, 10) * 60) + parseInt(p[1] || 15, 10);
+    }
+
+    function _setupCanvas(id) {
+      const c = document.getElementById(id);
+      if (!c) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const w = c.clientWidth || 320;
+      const h = c.clientHeight || 175;
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+      const ctx = c.getContext('2d');
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+      return { ctx, w, h };
+    }
+
+    function _drawTimeAxis(ctx, w, h, padL, padR, padB) {
+      const ticks = [['9:15', 555], ['11:00', 660], ['13:00', 780], ['15:30', 930]];
+      const plotW = w - padL - padR;
+      ctx.fillStyle = '#64748b';
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ticks.forEach(([lbl, m]) => {
+        const x = padL + ((m - 555) / 375) * plotW;
+        ctx.fillText(lbl, x, h - 4);
+      });
+    }
+
+    function renderOiPcrChart(rows) {
+      const setup = _setupCanvas('oiPcrCanvas');
+      if (!setup) return;
+      const { ctx, w, h } = setup;
+      const padL = 36, padR = 12, padT = 12, padB = 22;
+      const plotW = w - padL - padR, plotH = h - padT - padB;
+      const yMax = 5.0;
+      const yOf = (v) => padT + (1 - Math.max(0, Math.min(yMax, v)) / yMax) * plotH;
+      const xOf = (m) => padL + Math.max(0, Math.min(1, (m - 555) / 375)) * plotW;
+
+      // Shaded 0.7 - 1.3 sideways band
+      const y13 = yOf(1.3), y07 = yOf(0.7);
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+      ctx.fillRect(padL, y13, plotW, y07 - y13);
+
+      // Horizontal guide lines (1.3 green, 0.7 red, 0 muted)
+      [[1.3, '#22c55e'], [0.7, '#ef4444'], [0, '#334155']].forEach(([val, col]) => {
+        const y = yOf(val);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1;
+        ctx.globalAlpha = val === 0 ? 0.6 : 0.45;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+        ctx.globalAlpha = 1.0;
+      });
+
+      // Y labels
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#64748b'; ctx.fillText('5.0', padL - 6, padT + 4);
+      ctx.fillStyle = '#22c55e'; ctx.fillText('1.3', padL - 6, y13 + 3);
+      ctx.fillStyle = '#ef4444'; ctx.fillText('0.7', padL - 6, y07 + 4);
+      ctx.fillStyle = '#64748b'; ctx.fillText('0', padL - 6, yOf(0) + 3);
+      _drawTimeAxis(ctx, w, h, padL, padR, padB);
+
+      if (!rows || !rows.length) return;
+      const last = rows[rows.length - 1];
+      const rawPcr = Number(last.chg_pcr || 0);
+      document.getElementById('oiPcrTime').textContent = 'at ' + String(last.ts || '--:--').slice(0, 5);
+      const valEl = document.getElementById('oiPcrVal');
+      const bdgEl = document.getElementById('oiPcrBadge');
+      valEl.textContent = rawPcr.toFixed(2);
+      if (rawPcr > 1.3 || (Number(last.pe_chg_cr || 0) > 0 && Number(last.ce_chg_cr || 0) < 0)) {
+        valEl.style.color = '#22c55e';
+        bdgEl.className = 'badge bg-green';
+        bdgEl.textContent = 'BULLISH';
+      } else if (rawPcr < 0.7) {
+        valEl.style.color = '#ef4444';
+        bdgEl.className = 'badge bg-red';
+        bdgEl.textContent = 'BEARISH';
+      } else {
+        valEl.style.color = '#f59e0b';
+        bdgEl.className = 'badge bg-amber';
+        bdgEl.textContent = 'SIDEWAYS';
+      }
+
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      let lx = padL, ly = yOf(0);
+      rows.forEach((r, i) => {
+        const m = _tsToMin(r.ts);
+        let v = Number(r.chg_pcr || 0);
+        if (v < 0 && Number(r.pe_chg_cr || 0) > 0 && Number(r.ce_chg_cr || 0) < 0) v = yMax;
+        const x = xOf(m), y = yOf(v);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        lx = x; ly = y;
+      });
+      ctx.stroke();
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath(); ctx.arc(lx, ly, 3.5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function renderOiAddedChart(rows) {
+      const setup = _setupCanvas('oiAddedCanvas');
+      if (!setup) return;
+      const { ctx, w, h } = setup;
+      const padL = 44, padR = 12, padT = 12, padB = 22;
+      const plotW = w - padL - padR, plotH = h - padT - padB;
+      const xOf = (m) => padL + Math.max(0, Math.min(1, (m - 555) / 375)) * plotW;
+
+      let minV = 0, maxV = 1;
+      (rows || []).forEach(r => {
+        minV = Math.min(minV, Number(r.ce_chg_cr || 0), Number(r.pe_chg_cr || 0));
+        maxV = Math.max(maxV, Number(r.ce_chg_cr || 0), Number(r.pe_chg_cr || 0));
+      });
+      const span = Math.max(0.5, (maxV - minV) * 1.12);
+      const yMin = minV - span * 0.08;
+      const yMax = yMin + span;
+      const yOf = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * plotH;
+
+      // Zero baseline
+      const y0 = yOf(0);
+      ctx.strokeStyle = '#475569';
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(w - padR, y0); ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#64748b';
+      ctx.fillText(maxV.toFixed(2) + 'Cr', padL - 4, padT + 6);
+      ctx.fillText('0', padL - 6, y0 + 3);
+      _drawTimeAxis(ctx, w, h, padL, padR, padB);
+
+      if (!rows || !rows.length) return;
+      const last = rows[rows.length - 1];
+      const ce = Number(last.ce_chg_cr || 0), pe = Number(last.pe_chg_cr || 0);
+      const diff = pe - ce;
+      document.getElementById('oiAddedTime').textContent = 'at ' + String(last.ts || '--:--').slice(0, 5);
+      document.getElementById('oiCallsVal').textContent = (ce >= 0 ? '+' : '') + ce.toFixed(2) + 'Cr';
+      document.getElementById('oiPutsVal').textContent = (pe >= 0 ? '+' : '') + pe.toFixed(2) + 'Cr';
+      const diffEl = document.getElementById('oiDiffVal');
+      diffEl.textContent = diff >= 0 ? `Puts ahead by ${diff.toFixed(2)}Cr` : `Calls ahead by ${Math.abs(diff).toFixed(2)}Cr`;
+      diffEl.style.color = diff >= 0 ? '#22c55e' : '#ef4444';
+
+      const drawSeries = (key, col) => {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        let lx = padL, ly = y0;
+        rows.forEach((r, i) => {
+          const x = xOf(_tsToMin(r.ts)), y = yOf(Number(r[key] || 0));
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          lx = x; ly = y;
+        });
+        ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.arc(lx, ly, 3.5, 0, Math.PI * 2); ctx.fill();
+      };
+      drawSeries('ce_chg_cr', '#ef4444');
+      drawSeries('pe_chg_cr', '#22c55e');
+    }
+
+    let _lastOiRows = [];
+    async function loadOiCharts() {
+      try {
+        const res = await fetch('/api/oi-history');
+        if (!res.ok) return;
+        const j = await res.json();
+        _lastOiRows = j.rows || [];
+        renderOiPcrChart(_lastOiRows);
+        renderOiAddedChart(_lastOiRows);
+      } catch (e) {
+        console.warn('OI charts fetch failed:', e);
+      }
+    }
+    loadOiCharts();
+    setInterval(loadOiCharts, 60000);
+    window.addEventListener('resize', () => {
+      if (_lastOiRows.length) {
+        renderOiPcrChart(_lastOiRows);
+        renderOiAddedChart(_lastOiRows);
+      }
+    });
+
   </script>
 </body>
 </html>

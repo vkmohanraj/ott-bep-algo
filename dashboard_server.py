@@ -51,6 +51,28 @@ def create_app(cfg: dict, engine) -> FastAPI:
         bars = await asyncio.to_thread(engine.fetch_intraday_candles, leg_key)
         return JSONResponse({"leg": leg_key, "bars": bars})
 
+    @app.get("/api/oi-history")
+    async def get_oi_history():
+        import sqlite3
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        td = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+        rows = []
+        db_path = engine.cfg.get("db_path", "data/ott_paper.db")
+        try:
+            conn = sqlite3.connect(db_path)
+            conn.row_factory = sqlite3.Row
+            cur = conn.execute(
+                "SELECT ts, pcr, chg_pcr, pcr_trend, ce_chg_cr, pe_chg_cr "
+                "FROM oi_snapshots WHERE trade_date = ? ORDER BY id ASC",
+                (td,),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+            conn.close()
+        except Exception:
+            rows = []
+        return JSONResponse({"trade_date": td, "rows": rows})
+
     @app.post("/api/recalc")
     async def recalc_levels():
         new_levels = await asyncio.to_thread(compute_and_store_levels, cfg)
