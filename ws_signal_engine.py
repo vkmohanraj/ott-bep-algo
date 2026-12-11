@@ -77,8 +77,6 @@ class SignalEngine:
         self._rolling_atm = False
         self._reject_until = {}
         self._exec_leg_cache = {}
-        self._reject_until = {}
-        self._exec_leg_cache = {}
 
     def _roll_intraday_atm(self, new_atm: int, live_fut: float):
         try:
@@ -411,7 +409,7 @@ class SignalEngine:
                 "ATM PE Support Reversal"
             }
             if reason in rev_setups:
-                pcr_v = float(self.oi.get("pcr") or 0.0)
+                pcr_v = float(self.levels.get("oi_pcr") or 0.0)
                 bep_v = float(self.levels.get("bep_points") or 0.0)
                 ac_v = float(self.prices.get("ATM_CE") or 0.0)
                 ap_v = float(self.prices.get("ATM_PE") or 0.0)
