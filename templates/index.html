@@ -346,9 +346,13 @@
       latestSnapshot = d;
       const L = d.levels, P = d.prices;
 
-      if (firstLoad) drawReferenceLines(d);
-      if (d.live_bars && d.live_bars[selectedLeg]) {
-        candleSeries.update(d.live_bars[selectedLeg]); renderZones();
+      try {
+        if (firstLoad) drawReferenceLines(d);
+        if (d.live_bars && d.live_bars[selectedLeg]) {
+          candleSeries.update(d.live_bars[selectedLeg]); renderZones();
+        }
+      } catch (err) {
+        console.warn("Chart live update skipped:", err);
       }
 
       const wsB = document.getElementById('wsBadge');
