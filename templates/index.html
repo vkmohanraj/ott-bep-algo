@@ -184,6 +184,9 @@
     let selectedLeg = 'ERZ_PE';
     let latestSnapshot = null;
     let priceLines = [];
+window._niftyChartMode = 'options_sr';
+fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.nifty_chart_levels) window._niftyChartMode = c.nifty_chart_levels;}).catch(()=>{});
+
 
     const chartEl = document.getElementById('chartContainer');
       chartEl.style.position = 'relative';
@@ -291,6 +294,15 @@
           const zLo = Number(L.tz_low) || (zMid ? zMid - 30 : 0);
           const zHi = Number(L.tz_high) || (zMid ? zMid + 30 : 0);
           document.getElementById('chartTitle').textContent = `NIFTY 50 — BEP: ${L.bep_lower}–${L.bep_upper} | TZ: ${zLo}–${zHi}`;
+          const mode = window._niftyChartMode || 'options_sr';
+          if (mode === 'options_sr' || mode === 'both') {
+            addLevelLine(L.bep_upper, `BEP Up (${L.bep_upper})`, '#f59e0b', LightweightCharts.LineStyle.Solid);
+            addLevelLine(L.bep_lower, `BEP Dn (${L.bep_lower})`, '#f59e0b', LightweightCharts.LineStyle.Solid);
+            addLevelLine(zHi, `TZ High (${zHi})`, '#fb923c', LightweightCharts.LineStyle.Dashed);
+            addLevelLine(zLo, `TZ Low (${zLo})`, '#fb923c', LightweightCharts.LineStyle.Dashed);
+            addLevelLine(L.atm_strike, `ATM (${L.atm_strike})`, '#3b82f6', LightweightCharts.LineStyle.Solid);
+          }
+          if (mode === 'pivots' || mode === 'both') {
           const cpr = (L.instruments && L.instruments.NIFTY_SPOT && L.instruments.NIFTY_SPOT.cpr) || {};
           const addLineOnly = (p, color, style) => {
             if (!p || Number(p) <= 0) return;
@@ -309,6 +321,7 @@
           addLineOnly(cpr.s2, '#ef4444', LightweightCharts.LineStyle.Dashed);
           addLineOnly(cpr.s3, '#ef4444', LightweightCharts.LineStyle.Solid);
           addLineOnly(cpr.s4, '#f87171', LightweightCharts.LineStyle.Solid);
+          }
         } else if (selectedLeg === 'ATM_PE') {
           document.getElementById('chartTitle').textContent = `${L.atm_strike} PE (Order) — Mid: ₹${L.straddle_mid} | Sum: ₹${L.straddle_sum}`;
           addLevelLine(L.straddle_mid, `Common ATM Mid (${L.straddle_mid})`, '#3b82f6', LightweightCharts.LineStyle.Solid);
