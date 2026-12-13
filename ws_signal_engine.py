@@ -77,6 +77,7 @@ class SignalEngine:
         self._rolling_atm = False
         self._reject_until = {}
         self._exec_leg_cache = {}
+        self._started_ts = datetime.now(IST).timestamp()
 
     def _roll_intraday_atm(self, new_atm: int, live_fut: float):
         try:
@@ -127,7 +128,10 @@ class SignalEngine:
             self._rolling_atm = False
 
     def _in_trade_window(self) -> bool:
-        now_hm = datetime.now(IST).strftime("%H:%M")
+        now = datetime.now(IST)
+        if now.weekday() >= 5:
+            return False
+        now_hm = now.strftime("%H:%M")
         return self.cfg.get("trade_start", "09:20") <= now_hm <= self.cfg.get("trade_end", "14:45")
 
     def _update_3m_candles(self, key: str, price: float, cum_vol: int):
@@ -441,7 +445,8 @@ class SignalEngine:
                     pass
         if r.get("oi_basis_gate", True):
             pcr = float(self.levels.get("oi_pcr") or 0); pt = str(self.levels.get("oi_pcr_trend") or "FLAT")
-            if side == "BUY PE" and (pcr >= 1.0 or (live_fut - spot) > 75.0):
+            cpcr = float(self.levels.get("oi_chg_pcr") or 0)
+            if side == "BUY PE" and (pcr >= 1.0 or (live_fut - spot) > 75.0 or (cpcr >= 1.5 and pt == "UNWINDING_UP")):
                 return False, "Rule4: OI/Basis block PE"
             if side == "BUY CE" and (0 < pcr < 0.72 and pt == "FALLING_BEAR"):
                 return False, "Rule4: OI block CE"
@@ -582,7 +587,8 @@ class SignalEngine:
 
         in_window = self._in_trade_window()
         now_ts = datetime.now(IST).timestamp()
-        cooldown_ok = now_ts >= getattr(self, "_cooldown_until", 0)
+        warmup_ok = (now_ts - getattr(self, "_started_ts", 0.0)) >= 30.0 or float(self.levels.get("oi_pcr") or 0.0) > 0
+        cooldown_ok = warmup_ok and (now_ts >= getattr(self, "_cooldown_until", 0))
 
         pe_combo = max(float(self.levels.get("prev_erz_pe_iv") or 0), float(self.levels.get("today_erz_pe_iv") or 0))
         ce_combo = max(float(self.levels.get("prev_erz_ce_iv") or 0), float(self.levels.get("today_erz_ce_iv") or 0))
@@ -1009,6 +1015,7 @@ class SignalEngine:
                     await ws.send(sub_msg)
                     self.trader.log_event("SYS", "DhanHQ v2 Quote WebSocket connected (3m Absorption Filter ON)")
                     await asyncio.to_thread(self._poll_rest_fallback)
+                    await asyncio.to_thread(self._poll_option_chain_oi, True)
                     while self._running:
                         if self._force_resubscribe:
                             self._force_resubscribe = False

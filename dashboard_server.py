@@ -78,6 +78,7 @@ def create_app(cfg: dict, engine) -> FastAPI:
         new_levels = await asyncio.to_thread(compute_and_store_levels, cfg)
         engine.levels = new_levels
         engine.sec_to_key = {v["security_id"]: k for k, v in new_levels["instruments"].items()}
+        engine._force_resubscribe = True
         engine.ce_state = "IDLE"
         engine.pe_state = "IDLE"
         engine.active_signal = "WAITING"
@@ -91,7 +92,7 @@ def create_app(cfg: dict, engine) -> FastAPI:
         trade = engine.trader.get_open_trade()
         if not trade:
             return JSONResponse({"ok": False, "msg": "No open trade"})
-        ltp = engine.prices.get(f"ATM_{trade['option_type']}", trade["entry_price"])
+        ltp = engine.prices.get(f"EXEC_{trade['option_type']}") or engine.prices.get(f"ATM_{trade['option_type']}", trade["entry_price"])
         engine.trader.close_trade(trade["id"], ltp, "MANUAL_EXIT")
         return JSONResponse({"ok": True})
 
@@ -151,7 +152,7 @@ def create_app(cfg: dict, engine) -> FastAPI:
         msg = "Saved & applied."
         if tok_chg:
             nl = await asyncio.to_thread(compute_and_store_levels, cfg)
-            engine.levels = nl; engine.sec_to_key = {v["security_id"]: k for k, v in nl["instruments"].items()}
+            engine.levels = nl; engine.sec_to_key = {v["security_id"]: k for k, v in nl["instruments"].items()}; engine._force_resubscribe = True
             engine.ce_state = engine.pe_state = "IDLE"; engine.active_signal = "WAITING"
             msg = f"Token updated & levels recalculated (ATM {nl['atm_strike']})."
         return JSONResponse({"ok": True, "msg": msg})
