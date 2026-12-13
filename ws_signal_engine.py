@@ -688,8 +688,10 @@ class SignalEngine:
         wzr_lo_floor_mute = (wzr_ce > 0 and wzr_ce <= spot <= (wzr_ce + 25.0))
         wzr_hi_ceil_mute = (wzr_pe > 0 and (wzr_pe - 25.0) <= spot <= wzr_pe)
 
-        pe_erz_break = (pe_combo > 0 and erz_pe > pe_combo and live_fut < atm_strike and (tz_lo <= 0 or spot < tz_lo))
-        ce_erz_break = (ce_combo > 0 and erz_ce > ce_combo and live_fut > atm_strike and (tz_hi <= 0 or spot > tz_hi))
+        pe_edge_low = min([v for v in (float(self.levels.get("prev_erz_pe_iv") or 0), float(self.levels.get("today_erz_pe_iv") or 0), float(self.levels.get("erz_pe_iv") or 0)) if v > 0], default=0.0)
+        ce_edge_low = min([v for v in (float(self.levels.get("prev_erz_ce_iv") or 0), float(self.levels.get("today_erz_ce_iv") or 0), float(self.levels.get("erz_ce_iv") or 0)) if v > 0], default=0.0)
+        pe_erz_break = (pe_combo > 0 and erz_pe > pe_combo and live_fut < atm_strike and (tz_lo <= 0 or spot < tz_lo or (ce_edge_low > 0 and erz_ce < ce_edge_low)))
+        ce_erz_break = (ce_combo > 0 and erz_ce > ce_combo and live_fut > atm_strike and (tz_hi <= 0 or spot > tz_hi or (pe_edge_low > 0 and erz_pe < pe_edge_low)))
         if getattr(self, "_tz_lo_rev_traded", False) and tz_lo > 0 and spot > (tz_lo + 60):
             self._tz_lo_rev_traded = self._tz_lo_touched = False
         if getattr(self, "_tz_hi_rev_traded", False) and tz_hi > 0 and spot < (tz_hi - 60):
