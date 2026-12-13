@@ -56,6 +56,19 @@
     </div>
   </div>
 
+  <div class="card" id="dayTrendCard" style="margin-bottom:14px;border-left:4px solid var(--amber);">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+      <div class="label" style="margin:0;">INTRADAY TREND &amp; OI VERDICT</div>
+      <span id="dayTrendBadge" class="badge bg-amber">WAITING FOR OI FLOW</span>
+    </div>
+    <div id="dayTrendReason" style="font-size:13px;color:var(--text);margin-bottom:8px;">Waiting for Option Chain OI snapshot...</div>
+    <div style="display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--muted);">
+      <span>Day Move / Fuel: <strong id="dayFuelVal" style="color:var(--text);">--</strong></span>
+      <span>Net OI Lead: <strong id="dayNetOiVal" style="color:var(--text);">--</strong></span>
+      <span>Wall Shift: <strong id="dayWallShiftVal" style="color:var(--text);">STEADY</strong></span>
+    </div>
+  </div>
+
   <div class="grid-4">
     <div class="card">
       <div class="label">NIFTY SPOT / SYNTHETIC FUT</div>
@@ -420,6 +433,31 @@
       document.getElementById('wzrBox').innerHTML =
         legRow(`${L.wzr_ce_strike} CE`, P.WZR_CE, L.wzr_ce_iv, `Wide Band: 500`) +
         legRow(`${L.wzr_pe_strike} PE`, P.WZR_PE, L.wzr_pe_iv, `Wide Band: 500`);
+      const dtCard = document.getElementById('dayTrendCard');
+      if (dtCard && d.levels) {
+        const tone = d.levels.day_trend_tone || 'amber';
+        const col = tone === 'green' ? 'var(--green)' : (tone === 'red' ? 'var(--red)' : 'var(--amber)');
+        dtCard.style.borderLeftColor = col;
+        const dtBdg = document.getElementById('dayTrendBadge');
+        dtBdg.textContent = d.levels.day_trend_label || 'WAITING FOR OI FLOW';
+        dtBdg.className = 'badge ' + (tone === 'green' ? 'bg-green' : (tone === 'red' ? 'bg-red' : 'bg-amber'));
+        document.getElementById('dayTrendReason').textContent = d.levels.day_trend_reason || 'Waiting for Option Chain OI snapshot...';
+        const rng = Number(d.levels.day_range_pts || 0);
+        const exp = Number(d.levels.day_expected_pts || d.levels.straddle_sum || 0);
+        const fp = Number(d.levels.day_fuel_pct || 0);
+        const fEl = document.getElementById('dayFuelVal');
+        fEl.textContent = `${rng.toFixed(0)} / ${exp.toFixed(0)} pts (${fp.toFixed(0)}%)`;
+        fEl.style.color = fp >= 100 ? 'var(--red)' : (fp >= 80 ? 'var(--amber)' : 'var(--green)');
+        const noi = Number(d.levels.oi_net_diff_cr || 0);
+        const nEl = document.getElementById('dayNetOiVal');
+        nEl.textContent = noi >= 0 ? `Puts +${noi.toFixed(2)}Cr` : `Calls +${Math.abs(noi).toFixed(2)}Cr`;
+        nEl.style.color = noi >= 0 ? 'var(--green)' : 'var(--red)';
+        const wsTxt = d.levels.oi_wall_shift || 'STEADY';
+        const wEl = document.getElementById('dayWallShiftVal');
+        wEl.textContent = wsTxt;
+        wEl.style.color = wsTxt.includes('PUT WALL UP') || wsTxt.includes('CALL WALL UP') ? 'var(--green)' : (wsTxt.includes('DN') ? 'var(--red)' : 'var(--text)');
+      }
+
     const oiEl = document.getElementById('oiBox');
     if (oiEl && d.levels) {
       const pcr = Number(d.levels.oi_pcr || 0).toFixed(2);

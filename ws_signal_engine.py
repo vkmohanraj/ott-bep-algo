@@ -77,6 +77,12 @@ class SignalEngine:
         self._rolling_atm = False
         self._reject_until = {}
         self._exec_leg_cache = {}
+        self._day_tracker_date = ""
+        self.day_open_spot = 0.0
+        self.day_high_spot = 0.0
+        self.day_low_spot = 0.0
+        self.open_put_wall = 0
+        self.open_call_wall = 0
         self._started_ts = datetime.now(IST).timestamp()
 
     def _roll_intraday_atm(self, new_atm: int, live_fut: float):
@@ -332,6 +338,27 @@ class SignalEngine:
             self.levels["oi_max_pain"] = max_pain_strike
             self.levels["oi_ce_chg_cr"] = round(chg_ce_oi / 1e7, 2)
             self.levels["oi_pe_chg_cr"] = round(chg_pe_oi / 1e7, 2)
+            self.levels["oi_net_diff_cr"] = round((chg_pe_oi - chg_ce_oi) / 1e7, 2)
+            td_oi = datetime.now(IST).strftime("%Y-%m-%d")
+            if getattr(self, "_day_tracker_date", "") != td_oi:
+                self._day_tracker_date = td_oi
+                self.day_open_spot = self.day_high_spot = self.day_low_spot = 0.0
+                self.open_put_wall = self.open_call_wall = 0
+            pw_now, cw_now = int(max_pe_oi[1] or 0), int(max_ce_oi[1] or 0)
+            if self.open_put_wall == 0 and pw_now > 0:
+                self.open_put_wall = pw_now
+            if self.open_call_wall == 0 and cw_now > 0:
+                self.open_call_wall = cw_now
+            w_shift = "STEADY"
+            if self.open_put_wall > 0 and pw_now > self.open_put_wall:
+                w_shift = f"PUT WALL UP ({self.open_put_wall}->{pw_now})"
+            elif self.open_call_wall > 0 and 0 < cw_now < self.open_call_wall:
+                w_shift = f"CALL WALL DN ({self.open_call_wall}->{cw_now})"
+            elif self.open_put_wall > 0 and 0 < pw_now < self.open_put_wall:
+                w_shift = f"PUT WALL DN ({self.open_put_wall}->{pw_now})"
+            elif self.open_call_wall > 0 and cw_now > self.open_call_wall:
+                w_shift = f"CALL WALL UP ({self.open_call_wall}->{cw_now})"
+            self.levels["oi_wall_shift"] = w_shift
             now_ist = datetime.now(IST)
             hhmm = now_ist.strftime("%H:%M")
             if "09:15" <= hhmm <= "15:30" and self.cfg.get("db_path"):
@@ -448,6 +475,12 @@ class SignalEngine:
             cpcr = float(self.levels.get("oi_chg_pcr") or 0)
             if side == "BUY PE" and (pcr >= 1.0 or (live_fut - spot) > 75.0 or (cpcr >= 1.5 and pt == "UNWINDING_UP")):
                 return False, "Rule4: OI/Basis block PE"
+            net_oi_cr = float(self.levels.get("oi_net_diff_cr") or 0.0)
+            w_shift_r4 = str(self.levels.get("oi_wall_shift") or "STEADY")
+            if side == "BUY PE" and (net_oi_cr >= 3.0 or "PUT WALL UP" in w_shift_r4):
+                return False, f"Rule4: Put floor blocks PE (Net {net_oi_cr:+.1f}Cr | {w_shift_r4})"
+            if side == "BUY CE" and (net_oi_cr <= -3.0 or "CALL WALL DN" in w_shift_r4):
+                return False, f"Rule4: Call ceiling blocks CE (Net {net_oi_cr:+.1f}Cr | {w_shift_r4})"
             if side == "BUY CE" and (0 < pcr < 0.72 and pt == "FALLING_BEAR"):
                 return False, "Rule4: OI block CE"
             bep_pts = float(self.levels.get("bep_points") or 0)
@@ -569,6 +602,53 @@ class SignalEngine:
             spot, live_fut, atm_strike, tz_hi_tmp, tz_lo_tmp, atm_ce, atm_pe, self.hist_candles.get("NIFTY_SPOT")
         )
         self.levels["market_sentiment"] = market_sentiment
+        now_dt = datetime.now(IST)
+        td_ev = now_dt.strftime("%Y-%m-%d")
+        if getattr(self, "_day_tracker_date", "") != td_ev:
+            self._day_tracker_date = td_ev
+            self.day_open_spot = self.day_high_spot = self.day_low_spot = 0.0
+            self.open_put_wall = self.open_call_wall = 0
+        if now_dt.weekday() < 5 and "09:15" <= now_hm <= "15:30":
+            if self.day_open_spot <= 0:
+                self.day_open_spot = spot
+            self.day_high_spot = max(self.day_high_spot, spot) if self.day_high_spot > 0 else spot
+            self.day_low_spot = min(self.day_low_spot, spot) if self.day_low_spot > 0 else spot
+        day_rng = round(self.day_high_spot - self.day_low_spot, 1) if (self.day_high_spot > 0 and self.day_low_spot > 0) else 0.0
+        exp_mv = float(self.levels.get("straddle_sum") or self.levels.get("erz_total_range") or 300.0)
+        fuel_pct = round((day_rng / exp_mv) * 100.0, 1) if exp_mv > 0 else 0.0
+        net_oi = float(self.levels.get("oi_net_diff_cr") or 0.0)
+        cpcr_v = float(self.levels.get("oi_chg_pcr") or 0.0)
+        pcr_v = float(self.levels.get("oi_pcr") or 0.0)
+        wshift = str(self.levels.get("oi_wall_shift") or "STEADY")
+        oi_bull = (cpcr_v >= 1.35) or (net_oi >= 3.0) or ("PUT WALL UP" in wshift) or ("CALL WALL UP" in wshift)
+        oi_bear = (0 < cpcr_v <= 0.70) or (net_oi <= -3.0) or ("CALL WALL DN" in wshift) or ("PUT WALL DN" in wshift)
+        sp_vs_atm = round(spot - atm_strike, 1)
+        sp_up = (spot > atm_strike) or (self.day_open_spot > 0 and (spot - self.day_open_spot) >= 25.0)
+        sp_dn = (spot < atm_strike) or (self.day_open_spot > 0 and (spot - self.day_open_spot) <= -25.0)
+        if pcr_v == 0 and cpcr_v == 0 and net_oi == 0:
+            t_lbl, t_tone = "WAITING FOR OI FLOW", "amber"
+            t_rsn = "Waiting for Option Chain OI snapshot..."
+        elif oi_bull and sp_up:
+            t_lbl, t_tone = "STRONG BULLISH TREND", "green"
+            t_rsn = f"Spot & OI aligned UP | Puts ahead {net_oi:+.2f}Cr | Chg-PCR {cpcr_v:.2f} | {wshift}"
+        elif oi_bull and sp_dn:
+            t_lbl, t_tone = "BULLISH DIVERGENCE (OI UP)", "green"
+            t_rsn = f"Spot down ({sp_vs_atm:+.0f} vs ATM), but Put writers defending ({net_oi:+.2f}Cr, Chg-PCR {cpcr_v:.2f}) — avoid PE, watch CE"
+        elif oi_bear and sp_dn:
+            t_lbl, t_tone = "STRONG BEARISH TREND", "red"
+            t_rsn = f"Spot & OI aligned DOWN | Calls ahead {abs(net_oi):.2f}Cr | Chg-PCR {cpcr_v:.2f} | {wshift}"
+        elif oi_bear and sp_up:
+            t_lbl, t_tone = "BEARISH DIVERGENCE (OI DN)", "red"
+            t_rsn = f"Spot up ({sp_vs_atm:+.0f} vs ATM), but Call writers capping ({net_oi:+.2f}Cr, Chg-PCR {cpcr_v:.2f}) — avoid chasing CE"
+        else:
+            t_lbl, t_tone = "SIDEWAYS / CHOPPY", "amber"
+            t_rsn = f"Mixed Spot & OI | Net OI {net_oi:+.2f}Cr | Chg-PCR {cpcr_v:.2f} | {wshift}"
+        self.levels["day_range_pts"] = day_rng
+        self.levels["day_expected_pts"] = round(exp_mv, 1)
+        self.levels["day_fuel_pct"] = fuel_pct
+        self.levels["day_trend_label"] = t_lbl
+        self.levels["day_trend_tone"] = t_tone
+        self.levels["day_trend_reason"] = t_rsn
         if (datetime.now(IST).timestamp() - getattr(self, "_last_oi_poll_ts", 0.0)) >= 60.0:
             threading.Thread(target=self._poll_option_chain_oi, daemon=True).start()
 
