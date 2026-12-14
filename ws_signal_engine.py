@@ -477,9 +477,10 @@ class SignalEngine:
                 return False, "Rule4: OI/Basis block PE"
             net_oi_cr = float(self.levels.get("oi_net_diff_cr") or 0.0)
             w_shift_r4 = str(self.levels.get("oi_wall_shift") or "STEADY")
-            if side == "BUY PE" and (net_oi_cr >= 3.0 or "PUT WALL UP" in w_shift_r4):
+            cpcr_r4 = float(self.levels.get("oi_chg_pcr") or 0.0)
+            if side == "BUY PE" and (net_oi_cr >= 3.0 or ("PUT WALL UP" in w_shift_r4 and net_oi_cr >= 0 and cpcr_r4 >= 1.0)):
                 return False, f"Rule4: Put floor blocks PE (Net {net_oi_cr:+.1f}Cr | {w_shift_r4})"
-            if side == "BUY CE" and (net_oi_cr <= -3.0 or "CALL WALL DN" in w_shift_r4):
+            if side == "BUY CE" and (net_oi_cr <= -3.0 or ("CALL WALL DN" in w_shift_r4 and net_oi_cr <= 0 and 0 < cpcr_r4 <= 1.0)):
                 return False, f"Rule4: Call ceiling blocks CE (Net {net_oi_cr:+.1f}Cr | {w_shift_r4})"
             if side == "BUY CE" and (0 < pcr < 0.72 and pt == "FALLING_BEAR"):
                 return False, "Rule4: OI block CE"
@@ -620,8 +621,8 @@ class SignalEngine:
         cpcr_v = float(self.levels.get("oi_chg_pcr") or 0.0)
         pcr_v = float(self.levels.get("oi_pcr") or 0.0)
         wshift = str(self.levels.get("oi_wall_shift") or "STEADY")
-        oi_bull = (cpcr_v >= 1.35) or (net_oi >= 3.0) or ("PUT WALL UP" in wshift) or ("CALL WALL UP" in wshift)
-        oi_bear = (0 < cpcr_v <= 0.70) or (net_oi <= -3.0) or ("CALL WALL DN" in wshift) or ("PUT WALL DN" in wshift)
+        oi_bull = (cpcr_v >= 1.35) or (net_oi >= 3.0) or (("PUT WALL UP" in wshift or "CALL WALL UP" in wshift) and net_oi >= 0 and cpcr_v >= 1.0)
+        oi_bear = (0 < cpcr_v <= 0.70) or (net_oi <= -3.0) or (("CALL WALL DN" in wshift or "PUT WALL DN" in wshift) and net_oi <= 0 and (cpcr_v == 0 or cpcr_v <= 1.0))
         sp_vs_atm = round(spot - atm_strike, 1)
         sp_up = (spot > atm_strike) or (self.day_open_spot > 0 and (spot - self.day_open_spot) >= 25.0)
         sp_dn = (spot < atm_strike) or (self.day_open_spot > 0 and (spot - self.day_open_spot) <= -25.0)
