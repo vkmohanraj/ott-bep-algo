@@ -430,6 +430,72 @@ class SignalEngine:
 
     def _passes_7_rules(self, side: str, reason: str, spot: float, live_fut: float, exec_leg: dict):
         r_cfg = self.cfg.get("rules", {}) if isinstance(self.cfg, dict) else {}
+        if bool(self.cfg.get("sniper_mode", False)):
+            now_sn = datetime.now(IST)
+            hm_sn = now_sn.strftime("%H:%M")
+            td_sn = now_sn.strftime("%Y-%m-%d")
+            is_exp_sn = (str(self.levels.get("expiry") or "") == td_sn)
+            sn_end = "12:15" if is_exp_sn else "13:15"
+            if hm_sn < "09:35":
+                return False, f"Sniper: Pre-09:35 opening filter ({hm_sn})"
+            if hm_sn > sn_end:
+                return False, f"Sniper: Past {sn_end} momentum window"
+
+            sniper_setups = {
+                "15m ORB Breakout", "15m ORB Breakdown",
+                "TZ Breakout", "TZ Breakdown",
+                "TZ Retest Breakout", "TZ Retest Breakdown",
+                "ERZ CE Breakout", "ERZ PE Breakout",
+            }
+            if reason not in sniper_setups:
+                return False, f"Sniper: Reversal setup blocked ({reason})"
+
+            closed_sn = [t for t in self.trader.get_today_trades() if t.get("status") == "CLOSED"]
+            if len(closed_sn) >= 2:
+                return False, "Sniper: Daily max 2 trades reached"
+            if len(closed_sn) == 1:
+                t1 = closed_sn[0]
+                t1_pts = float(t1.get("exit_price") or 0.0) - float(t1.get("entry_price") or 0.0)
+                if t1_pts < 25.0:
+                    return False, f"Sniper: 1-Trade cap reached (Trade #1 {t1_pts:+.1f} pts < +25)"
+                if reason not in ("TZ Breakout", "TZ Breakdown", "TZ Retest Breakout", "TZ Retest Breakdown"):
+                    return False, f"Sniper: Bonus trade restricted to TZ Break/Retest ({reason})"
+
+            cpcr_sn = float(self.levels.get("oi_chg_pcr") or 0.0)
+            net_oi_sn = float(self.levels.get("oi_net_diff_cr") or 0.0)
+            ac_sn = float(self.prices.get("ATM_CE") or 0.0)
+            ap_sn = float(self.prices.get("ATM_PE") or 0.0)
+            mid_sn = float(self.levels.get("straddle_mid") or 0.0)
+            if side == "BUY CE":
+                if cpcr_sn < 1.30 or net_oi_sn < 1.5:
+                    return False, f"Sniper: Weak Bull OI (ChgPCR {cpcr_sn:.2f}, Net {net_oi_sn:+.1f}Cr)"
+                if mid_sn > 0 and ac_sn > 0 and ap_sn > 0 and not (ac_sn > mid_sn and ap_sn < mid_sn):
+                    return False, f"Sniper: CE({ac_sn:.1f})/PE({ap_sn:.1f}) lacks Mid({mid_sn:.1f}) split"
+            elif side == "BUY PE":
+                if not ((cpcr_sn != 0 and cpcr_sn <= 0.70)) or net_oi_sn > -1.5:
+                    return False, f"Sniper: Weak Bear OI (ChgPCR {cpcr_sn:.2f}, Net {net_oi_sn:+.1f}Cr)"
+                if mid_sn > 0 and ac_sn > 0 and ap_sn > 0 and not (ap_sn > mid_sn and ac_sn < mid_sn):
+                    return False, f"Sniper: PE({ap_sn:.1f})/CE({ac_sn:.1f}) lacks Mid({mid_sn:.1f}) split"
+
+            tz_hi_sn = float(self.levels.get("tz_high") or 0.0)
+            tz_lo_sn = float(self.levels.get("tz_low") or 0.0)
+            bep_hi_sn = float(self.levels.get("bep_upper") or 0.0)
+            bep_lo_sn = float(self.levels.get("bep_lower") or 0.0)
+            tot_rng_sn = float(self.levels.get("erz_total_range") or 0.0)
+            if side == "BUY CE":
+                if bep_hi_sn > 0 and (bep_hi_sn - spot) < 25.0:
+                    return False, f"Sniper: <25pts below BEP Upper {bep_hi_sn:.0f}"
+                if reason in ("15m ORB Breakout", "ERZ CE Breakout") and tz_hi_sn > 0 and 0 < (tz_hi_sn - spot) < 20.0:
+                    return False, f"Sniper: <20pts below TZ High {tz_hi_sn:.0f}"
+                if tot_rng_sn > 0 and float(self.prices.get("ERZ_CE") or 0.0) >= (tot_rng_sn - 25.0):
+                    return False, f"Sniper: ERZ CE near Total Range {tot_rng_sn:.0f}"
+            elif side == "BUY PE":
+                if bep_lo_sn > 0 and (spot - bep_lo_sn) < 25.0:
+                    return False, f"Sniper: <25pts above BEP Lower {bep_lo_sn:.0f}"
+                if reason in ("15m ORB Breakdown", "ERZ PE Breakout") and tz_lo_sn > 0 and 0 < (spot - tz_lo_sn) < 20.0:
+                    return False, f"Sniper: <20pts above TZ Low {tz_lo_sn:.0f}"
+                if tot_rng_sn > 0 and float(self.prices.get("ERZ_PE") or 0.0) >= (tot_rng_sn - 25.0):
+                    return False, f"Sniper: ERZ PE near Total Range {tot_rng_sn:.0f}"
         if r_cfg.get("trim_noisy_reversals", True):
             rev_setups = {
                 "BEP Low Reversal", "TZ Low Reversal", "Pivot S1 Reversal",
@@ -622,7 +688,7 @@ class SignalEngine:
         pcr_v = float(self.levels.get("oi_pcr") or 0.0)
         wshift = str(self.levels.get("oi_wall_shift") or "STEADY")
         oi_bull = (cpcr_v >= 1.35) or (net_oi >= 3.0) or (("PUT WALL UP" in wshift or "CALL WALL UP" in wshift) and net_oi >= 0 and cpcr_v >= 1.0)
-        oi_bear = (0 < cpcr_v <= 0.70) or (net_oi <= -3.0) or (("CALL WALL DN" in wshift or "PUT WALL DN" in wshift) and net_oi <= 0 and (cpcr_v == 0 or cpcr_v <= 1.0))
+        oi_bear = ((cpcr_v != 0 and cpcr_v <= 0.70)) or (net_oi <= -3.0) or (("CALL WALL DN" in wshift or "PUT WALL DN" in wshift) and net_oi <= 0 and (cpcr_v == 0 or cpcr_v <= 1.0))
         sp_vs_atm = round(spot - atm_strike, 1)
         sp_up = (spot > atm_strike) or (self.day_open_spot > 0 and (spot - self.day_open_spot) >= 25.0)
         sp_dn = (spot < atm_strike) or (self.day_open_spot > 0 and (spot - self.day_open_spot) <= -25.0)
@@ -936,6 +1002,32 @@ class SignalEngine:
                 sl_p = trade["sl_price"] if trade else round(max(1.0, exec_ltp - float(self.cfg.get("sl_points", 20.0))), 2)
                 tgt_p = trade["target_price"] if trade else round(exec_ltp + float(self.cfg.get("target_points", 60.0)), 2)
                 self.notifier.alert_signal("BUY CE", exec_leg["strike"], "CE", exec_ltp, sl_p, tgt_p, qty, self.levels["erz_ce_strike"], erz_ce, ce_brk, spot, bool(trade))
+
+        if open_trade and bool(self.cfg.get("sniper_mode", False)):
+            ot_w = open_trade.get("option_type")
+            ltp_w = float(self.prices.get(f"EXEC_{ot_w}") or self.prices.get(f"ATM_{ot_w}") or 0.0)
+            ent_w = float(open_trade.get("entry_price") or 0.0)
+            sl_w = float(open_trade.get("sl_price") or 0.0)
+            tot_rng_w = float(self.levels.get("erz_total_range") or 0.0)
+            if ltp_w > 0 and ent_w > 0 and (ltp_w - ent_w) >= 20.0:
+                wall_hit = False
+                if ot_w == "PE":
+                    wall_hit = (tz_lo > 0 and spot <= tz_lo + 5.0) or (bep_lo > 0 and spot <= bep_lo + 10.0) or (tot_rng_w > 0 and erz_pe >= tot_rng_w - 5.0) or (bep_pts > 0 and ltp_w >= bep_pts - 8.0)
+                elif ot_w == "CE":
+                    wall_hit = (tz_hi > 0 and spot >= tz_hi - 5.0) or (bep_hi > 0 and spot >= bep_hi - 10.0) or (tot_rng_w > 0 and erz_ce >= tot_rng_w - 5.0) or (bep_pts > 0 and ltp_w >= bep_pts - 8.0)
+                new_sl_w = round(ltp_w - 6.0, 2)
+                if wall_hit and new_sl_w > sl_w:
+                    if getattr(self.trader, "open_trade", None):
+                        self.trader.open_trade["sl_price"] = new_sl_w
+                        self.trader.open_trade["breakeven_moved"] = 1
+                    open_trade["sl_price"] = new_sl_w
+                    if self.cfg.get("db_path"):
+                        import sqlite3 as _sq
+                        _c = _sq.connect(self.cfg["db_path"])
+                        _c.execute("UPDATE paper_trades SET sl_price = ?, breakeven_moved = 1 WHERE id = ?", (new_sl_w, open_trade["id"]))
+                        _c.commit()
+                        _c.close()
+                    self.trader.log_event("TRAIL", f"Sniper Wall-Touch Lock: SL tightened to {new_sl_w:.2f} (LTP {ltp_w:.2f}, Spot {spot:.1f})")
 
         self.trader.on_tick(self.prices)
 
