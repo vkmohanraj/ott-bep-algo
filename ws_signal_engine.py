@@ -636,6 +636,205 @@ class SignalEngine:
                 return False, f"Rule11: {w_em}"
         return True, "OK"
 
+    def _evaluate_erz_edge_only(self, spot: float, live_fut: float, atm_ce: float, atm_pe: float, erz_ce: float, erz_pe: float, open_trade):
+        import sqlite3 as _sq
+        now = datetime.now(IST)
+        hm = now.strftime("%H:%M")
+        td = now.strftime("%Y-%m-%d")
+
+        if getattr(self, "_erz_track_date", "") != td:
+            self._erz_track_date = td
+            self._erz_ce_below_seen = False
+            self._erz_pe_below_seen = False
+
+        ce_edge = max(float(self.levels.get("prev_erz_ce_iv") or 0.0), float(self.levels.get("today_erz_ce_iv") or 0.0))
+        pe_edge = max(float(self.levels.get("prev_erz_pe_iv") or 0.0), float(self.levels.get("today_erz_pe_iv") or 0.0))
+        tot_rng = float(self.levels.get("erz_total_range") or 0.0)
+
+        # Track cross-from-below eligibility so 09:15 gap spikes already far above Edge IV are ignored
+        if now.weekday() < 5 and "09:15" <= hm <= "15:30":
+            if ce_edge > 0 and 0 < erz_ce <= (ce_edge + 5.0):
+                self._erz_ce_below_seen = True
+            if pe_edge > 0 and 0 < erz_pe <= (pe_edge + 5.0):
+                self._erz_pe_below_seen = True
+
+        # Manage active ERZ trade with -28 SL & 4-Stage Total-Range Ratchet Trail
+        if open_trade:
+            ot = open_trade.get("option_type")
+            cur_ltp = float(self.prices.get(f"EXEC_{ot}") or self.prices.get(f"ERZ_{ot}") or self.prices.get(f"ATM_{ot}") or 0.0)
+            ent = float(open_trade.get("entry_price") or 0.0)
+            sl = float(open_trade.get("sl_price") or 0.0)
+            if cur_ltp > 0 and ent > 0:
+                if tot_rng > 0 and cur_ltp >= (tot_rng + 15.0):
+                    self.trader.close_trade(open_trade["id"], cur_ltp, "TOTAL_RANGE_TARGET")
+                    return
+                gain = round(cur_ltp - ent, 2)
+                new_sl = sl
+                be_flag = int(open_trade.get("breakeven_moved") or 0)
+                if gain >= 15.0:
+                    new_sl = max(new_sl, round(ent + 2.0, 2))
+                    be_flag = 1
+                if gain >= 25.0:
+                    new_sl = max(new_sl, round(ent + 20.0, 2))
+                if gain >= 40.0:
+                    new_sl = max(new_sl, round(max(ent + 32.0, cur_ltp - 10.0), 2))
+                if tot_rng > 0 and cur_ltp >= (tot_rng - 5.0):
+                    new_sl = max(new_sl, round(cur_ltp - 5.0, 2))
+                if new_sl > sl:
+                    open_trade["sl_price"] = new_sl
+                    open_trade["breakeven_moved"] = be_flag
+                    if getattr(self.trader, "open_trade", None):
+                        self.trader.open_trade["sl_price"] = new_sl
+                        self.trader.open_trade["breakeven_moved"] = be_flag
+                    if self.cfg.get("db_path"):
+                        _c = _sq.connect(self.cfg["db_path"])
+                        _c.execute("UPDATE paper_trades SET sl_price = ?, breakeven_moved = ? WHERE id = ?", (new_sl, be_flag, open_trade["id"]))
+                        _c.commit()
+                        _c.close()
+                    self.trader.log_event("TRAIL", f"ERZ Ratchet Lock: SL -> {new_sl:.2f} (LTP {cur_ltp:.2f}, Gain {gain:+.1f} pts)")
+            self.trader.on_tick(self.prices)
+            return
+
+        # Hard 1-Trade daily cap
+        today_trades = self.trader.get_today_trades()
+        if len(today_trades) >= 1:
+            self.active_signal = "DONE FOR DAY"
+            self.trader.on_tick(self.prices)
+            return
+
+        if now.weekday() >= 5 or not ("09:18" <= hm <= "13:15"):
+            self.trader.on_tick(self.prices)
+            return
+
+        ec_hist = list(self.hist_candles.get("ERZ_CE") or [])
+        ep_hist = list(self.hist_candles.get("ERZ_PE") or [])
+        for b in ec_hist:
+            if ce_edge > 0 and float(b.low) <= (ce_edge + 5.0):
+                self._erz_ce_below_seen = True
+        for b in ep_hist:
+            if pe_edge > 0 and float(b.low) <= (pe_edge + 5.0):
+                self._erz_pe_below_seen = True
+
+        tz_hi = float(self.levels.get("tz_high") or 0.0)
+        tz_lo = float(self.levels.get("tz_low") or 0.0)
+        bep_hi = float(self.levels.get("bep_upper") or 0.0)
+        bep_lo = float(self.levels.get("bep_lower") or 0.0)
+        open_sp = float(getattr(self, "day_open_spot", 0.0) or 0.0)
+
+        pcr_all = float(self.levels.get("oi_pcr") or 0.0)
+        cpcr = float(self.levels.get("oi_chg_pcr") or 0.0)
+        net_oi = float(self.levels.get("oi_net_diff_cr") or 0.0)
+        oi_vel = 0.0
+        if self.cfg.get("db_path"):
+            try:
+                _c = _sq.connect(self.cfg["db_path"])
+                _rows = _c.execute("SELECT pe_chg_cr - ce_chg_cr FROM oi_snapshots WHERE trade_date = ? ORDER BY id DESC LIMIT 12", (td,)).fetchall()
+                _c.close()
+                if len(_rows) >= 3:
+                    oi_vel = round(float(_rows[0][0] or 0.0) - float(_rows[-1][0] or 0.0), 2)
+            except Exception:
+                pass
+
+        oi_uninitialized = (pcr_all == 0.0 and cpcr == 0.0 and net_oi == 0.0)
+        bull_oi = oi_uninitialized or (cpcr >= 1.15) or (net_oi >= 1.0) or (oi_vel >= 1.0)
+        bear_oi = oi_uninitialized or ((cpcr != 0.0 and cpcr <= 0.85) or (net_oi <= -1.0) or (oi_vel <= -1.0))
+
+        # Check closed 3m ERZ_CE candle breakout above Edge IV
+        if ec_hist and ce_edge > 0 and id(ec_hist[-1]) != getattr(self, "_last_erz_ce_bar_id", None):
+            bar = ec_hist[-1]
+            self._last_erz_ce_bar_id = id(bar)
+            if bar.close > bar.open and bar.close > ce_edge and erz_ce > ce_edge:
+                opt_room = (tot_rng - erz_ce) if tot_rng > 0 else 99.0
+                bep_room = (bep_hi - spot) if bep_hi > 0 else 99.0
+                tz_ok = (tz_hi <= 0) or (spot >= tz_hi - 10.0) or (tz_lo > 0 and open_sp > 0 and open_sp < tz_lo and spot > tz_lo)
+                if not getattr(self, "_erz_ce_below_seen", False):
+                    self.trader.log_event("FILTER", f"ERZ CE Edge Break skipped: Gap-open spike without cross from below ({ce_edge:.1f})")
+                elif not tz_ok:
+                    self.trader.log_event("FILTER", f"ERZ CE Edge Break skipped: Spot {spot:.1f} trapped inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
+                elif not bull_oi:
+                    self.trader.log_event("FILTER", f"ERZ CE Edge Break skipped: OI not bullish (ChgPCR {cpcr:.2f}, Net {net_oi:+.1f}Cr)")
+                elif opt_room < 40.0 or bep_room < 35.0:
+                    self.trader.log_event("FILTER", f"ERZ CE Edge Break skipped: Low runway (OptRoom {opt_room:.1f}, BEPRoom {bep_room:.1f})")
+                else:
+                    inst_ce = (self.levels.get("instruments") or {}).get("ERZ_CE") or {}
+                    self._fire_erz_edge_trade("BUY CE", "CE", inst_ce, erz_ce, ce_edge, spot, live_fut, atm_ce, atm_pe)
+                    return
+
+        # Check closed 3m ERZ_PE candle breakout above Edge IV
+        if ep_hist and pe_edge > 0 and id(ep_hist[-1]) != getattr(self, "_last_erz_pe_bar_id", None):
+            bar = ep_hist[-1]
+            self._last_erz_pe_bar_id = id(bar)
+            if bar.close > bar.open and bar.close > pe_edge and erz_pe > pe_edge:
+                opt_room = (tot_rng - erz_pe) if tot_rng > 0 else 99.0
+                bep_room = (spot - bep_lo) if bep_lo > 0 else 99.0
+                tz_ok = (tz_lo <= 0) or (spot <= tz_lo + 10.0) or (tz_hi > 0 and open_sp > 0 and open_sp > tz_hi and spot < tz_hi)
+                if not getattr(self, "_erz_pe_below_seen", False):
+                    self.trader.log_event("FILTER", f"ERZ PE Edge Break skipped: Gap-open spike without cross from below ({pe_edge:.1f})")
+                elif not tz_ok:
+                    self.trader.log_event("FILTER", f"ERZ PE Edge Break skipped: Spot {spot:.1f} trapped inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
+                elif not bear_oi:
+                    self.trader.log_event("FILTER", f"ERZ PE Edge Break skipped: OI not bearish (ChgPCR {cpcr:.2f}, Net {net_oi:+.1f}Cr)")
+                elif opt_room < 40.0 or bep_room < 35.0:
+                    self.trader.log_event("FILTER", f"ERZ PE Edge Break skipped: Low runway (OptRoom {opt_room:.1f}, BEPRoom {bep_room:.1f})")
+                else:
+                    inst_pe = (self.levels.get("instruments") or {}).get("ERZ_PE") or {}
+                    self._fire_erz_edge_trade("BUY PE", "PE", inst_pe, erz_pe, pe_edge, spot, live_fut, atm_ce, atm_pe)
+                    return
+
+        self.trader.on_tick(self.prices)
+
+    def _fire_erz_edge_trade(self, side: str, opt_type: str, inst: dict, ltp: float, edge_lvl: float, spot: float, live_fut: float, atm_ce: float, atm_pe: float):
+        import sqlite3 as _sq
+        strike = int(inst.get("strike") or 0)
+        sec_id = str(inst.get("security_id") or "")
+        if strike <= 0 or not sec_id or ltp <= 0:
+            return
+        self.levels["instruments"][f"EXEC_{opt_type}"] = {"security_id": sec_id, "segment": "NSE_FNO", "strike": strike, "type": opt_type}
+        self.prices[f"EXEC_{opt_type}"] = ltp
+        self.active_signal = side
+        if opt_type == "CE":
+            self.ce_state = "TRIGGERED"
+        else:
+            self.pe_state = "TRIGGERED"
+        reason = f"ERZ {opt_type} Edge IV Breakout"
+        spot_pat = classify_spot_3m(self.hist_candles.get("NIFTY_SPOT"))
+        ms = str(self.levels.get("market_sentiment") or "")
+        tot_rng = float(self.levels.get("erz_total_range") or 0.0)
+        custom_sl = round(max(1.0, ltp - 28.0), 2)
+        run_tgt = round(max(ltp + 100.0, (tot_rng + 15.0) if tot_rng > 0 else ltp + 100.0), 2)
+        self.trader.log_event("SIGNAL", f"{side}! {reason} ({ltp:.1f} > EdgeIV {edge_lvl:.1f}) | Strike {strike} | Spot {spot:.2f}")
+        trade = self.trader.open_trade(
+            side, opt_type, strike, sec_id, ltp, custom_sl=custom_sl,
+            meta={
+                "setup_reason": reason,
+                "spot_pattern": spot_pat,
+                "entry_spot": spot,
+                "entry_synth_fut": live_fut,
+                "entry_straddle_sum": round(atm_ce + atm_pe, 2),
+                "market_sentiment": ms,
+                "entry_pcr": float(self.levels.get("oi_pcr") or 0.0),
+                "entry_chg_pcr": float(self.levels.get("oi_chg_pcr") or 0.0),
+                "entry_pcr_trend": str(self.levels.get("oi_pcr_trend") or "FLAT"),
+                "entry_max_pain": int(self.levels.get("oi_max_pain") or 0),
+            },
+        )
+        if trade:
+            trade["sl_price"] = custom_sl
+            trade["target_price"] = run_tgt
+            if getattr(self.trader, "open_trade", None):
+                self.trader.open_trade["sl_price"] = custom_sl
+                self.trader.open_trade["target_price"] = run_tgt
+            if self.cfg.get("db_path"):
+                _c = _sq.connect(self.cfg["db_path"])
+                _c.execute("UPDATE paper_trades SET sl_price = ?, target_price = ? WHERE id = ?", (custom_sl, run_tgt, trade["id"]))
+                _c.commit()
+                _c.close()
+        if self.notifier:
+            qty = int(self.cfg.get("lot_size", 65)) * int(self.cfg.get("lots", 1))
+            sl_p = trade["sl_price"] if trade else custom_sl
+            tgt_p = trade["target_price"] if trade else run_tgt
+            self.notifier.alert_signal(side, strike, opt_type, ltp, sl_p, tgt_p, qty, strike, ltp, edge_lvl, spot, bool(trade))
+
     def evaluate_strategy(self):
         import threading
         spot = self.prices.get("NIFTY_SPOT", 0.0)
@@ -660,8 +859,10 @@ class SignalEngine:
         self.levels["synthetic_future"] = live_fut
         if not getattr(self, "_open_fut_locked", False) and "09:15" <= now_hm <= "15:30":
             self._open_fut_locked = True
-            self.levels["today_erz_ce_iv"] = float(round(max(10.0, live_fut - float(self.levels["erz_ce_strike"]))))
-            self.levels["today_erz_pe_iv"] = float(round(max(10.0, float(self.levels["erz_pe_strike"]) - live_fut)))
+            if "09:15" <= now_hm <= "09:18" or float(self.levels.get("today_erz_ce_iv") or 0.0) <= 0:
+                self.levels["today_erz_ce_iv"] = float(round(max(10.0, live_fut - float(self.levels["erz_ce_strike"]))))
+            if "09:15" <= now_hm <= "09:18" or float(self.levels.get("today_erz_pe_iv") or 0.0) <= 0:
+                self.levels["today_erz_pe_iv"] = float(round(max(10.0, float(self.levels["erz_pe_strike"]) - live_fut)))
         self.levels["straddle_mid"] = round((atm_ce + atm_pe) / 2.0, 2)
         self.levels["live_straddle_sum"] = round(atm_ce + atm_pe, 2)
         tz_hi_tmp, tz_lo_tmp = float(self.levels.get("tz_high") or 0), float(self.levels.get("tz_low") or 0)
@@ -718,6 +919,9 @@ class SignalEngine:
         self.levels["day_trend_reason"] = t_rsn
         if (datetime.now(IST).timestamp() - getattr(self, "_last_oi_poll_ts", 0.0)) >= 60.0:
             threading.Thread(target=self._poll_option_chain_oi, daemon=True).start()
+        if bool(self.cfg.get("erz_edge_only_mode", True)):
+            self._evaluate_erz_edge_only(spot, live_fut, atm_ce, atm_pe, erz_ce, erz_pe, open_trade)
+            return
 
         qty = int(self.cfg.get("lot_size", 65)) * int(self.cfg.get("lots", 1))
         ep_hist, ec_hist = list(self.hist_candles["ERZ_PE"]), list(self.hist_candles["ERZ_CE"])
@@ -1039,13 +1243,14 @@ class SignalEngine:
             sec_id = str(struct.unpack("<i", data[4:8])[0])
             ltp = round(struct.unpack("<f", data[8:12])[0], 2)
             cum_vol = struct.unpack("<i", data[22:26])[0] if (feed_code in (4, 8) and len(data) >= 26) else 0
-            key = self.sec_to_key.get(sec_id)
-            if key and ltp > 0:
-                self.prices[key] = ltp
-                if cum_vol > 0:
-                    self.cum_vols[key] = cum_vol
+            matched_keys = [k for k, v in (self.levels.get("instruments") or {}).items() if str(v.get("security_id")) == sec_id]
+            if matched_keys and ltp > 0:
                 self.last_tick_time = datetime.now(IST).strftime("%H:%M:%S")
-                self._update_3m_candles(key, ltp, self.cum_vols.get(key, 0))
+                for key in matched_keys:
+                    self.prices[key] = ltp
+                    if cum_vol > 0:
+                        self.cum_vols[key] = cum_vol
+                    self._update_3m_candles(key, ltp, self.cum_vols.get(key, 0))
                 self.evaluate_strategy()
 
     def _poll_rest_fallback(self):
@@ -1060,12 +1265,13 @@ class SignalEngine:
                 d = r.json().get("data", {})
                 for seg in ("IDX_I", "NSE_FNO"):
                     for sid, val in d.get(seg, {}).items():
-                        key = self.sec_to_key.get(str(sid))
-                        if key and val.get("last_price", 0) > 0:
+                        matched_keys = [k for k, v in (self.levels.get("instruments") or {}).items() if str(v.get("security_id")) == str(sid)]
+                        if matched_keys and val.get("last_price", 0) > 0:
                             ltp = float(val["last_price"])
-                            self.prices[key] = ltp
-                            self._update_3m_candles(key, ltp, self.cum_vols.get(key, 0))
                             self.last_tick_time = datetime.now(IST).strftime("%H:%M:%S")
+                            for key in matched_keys:
+                                self.prices[key] = ltp
+                                self._update_3m_candles(key, ltp, self.cum_vols.get(key, 0))
                             self.evaluate_strategy()
         except Exception:
             pass

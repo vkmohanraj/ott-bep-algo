@@ -141,7 +141,7 @@ def create_app(cfg: dict, engine) -> FastAPI:
                 j = json.loads(base64.urlsafe_b64decode(p))
                 if j.get("dhanClientId"): cfg["dhan_client_id"] = str(j["dhanClientId"])
             except Exception: pass
-        for k in ("sl_points","target_points","breakeven_trigger_points","lot_size", "nifty_chart_levels","trail_beyond_target","trail_beyond_gap"):
+        for k in ("sl_points","target_points","breakeven_trigger_points","lot_size", "nifty_chart_levels", "sniper_mode", "erz_edge_only_mode","trail_beyond_target","trail_beyond_gap"):
             if k in b and b[k] is not None: cfg[k] = b[k]
         if isinstance(b.get("rules"), dict): cfg.setdefault("rules",{}).update(b["rules"])
         if isinstance(b.get("triggers"), dict): cfg.setdefault("triggers",{}).update(b["triggers"])
