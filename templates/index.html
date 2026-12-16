@@ -119,6 +119,8 @@
           <button id="tab_ERZ_CE" onclick="selectLeg('ERZ_CE')">ERZ CE</button>
           <button id="tab_ATM_PE" onclick="selectLeg('ATM_PE')">ATM PE</button>
           <button id="tab_ATM_CE" onclick="selectLeg('ATM_CE')">ATM CE</button>
+        <button id="btnErzOtmPe" onclick="selectLeg('ERZ_OTM_PE')">25800 PE</button>
+        <button id="btnErzOtmCe" onclick="selectLeg('ERZ_OTM_CE')">26200 CE</button>
         </div>
       </div>
     </div>
@@ -310,6 +312,8 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       niftyPriceLines = [];
       if (!d || !d.levels) return;
       const L = d.levels;
+      if (L && L.erz_ce_strike && document.getElementById('btnErzOtmPe')) document.getElementById('btnErzOtmPe').textContent = `${L.erz_ce_strike} PE`;
+      if (L && L.erz_pe_strike && document.getElementById('btnErzOtmCe')) document.getElementById('btnErzOtmCe').textContent = `${L.erz_pe_strike} CE`;
       const addNiftyLine = (price, title, color, style = LightweightCharts.LineStyle.Solid) => {
         if (!price || Number(price) <= 0) return;
         niftyPriceLines.push(niftyCandleSeries.createPriceLine({
