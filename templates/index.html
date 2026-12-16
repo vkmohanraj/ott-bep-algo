@@ -96,21 +96,24 @@
   <div class="card" style="margin-bottom:14px;">
     <div class="chart-head">
       <div>
+        <div class="label">NIFTY 50 — INTRADAY 3-MIN SPOT &amp; LEVEL CHART</div>
+        <strong id="niftyChartTitle">NIFTY 50 — Loading...</strong>
+      </div>
+    </div>
+    <div id="niftyChartContainer" style="width:100%;height:280px;border-radius:8px;overflow:hidden;"></div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px;">
+    <div class="chart-head">
+      <div>
         <div class="label">INTRADAY 3-MIN STRIKE &amp; LEVEL CHART</div>
         <strong id="chartTitle">Loading Chart...</strong>
       </div>
-      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
-        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--text);background:#1e293b;border:1px solid var(--border);padding:6px 10px;border-radius:6px;cursor:pointer;user-select:none;">
-          <input type="checkbox" id="chartAutoFitChk" checked onchange="toggleChartAutoFit(this.checked)" style="width:15px;height:15px;accent-color:var(--blue);cursor:pointer;">
-          <span>Auto Fit</span>
-        </label>
-        <div class="tabs">
-          <button id="tab_ERZ_PE" class="active" onclick="selectLeg('ERZ_PE')">ERZ PE</button>
-          <button id="tab_ERZ_CE" onclick="selectLeg('ERZ_CE')">ERZ CE</button>
-          <button id="tab_ATM_PE" onclick="selectLeg('ATM_PE')">ATM PE</button>
-          <button id="tab_ATM_CE" onclick="selectLeg('ATM_CE')">ATM CE</button>
-          <button id="tab_NIFTY_SPOT" onclick="selectLeg('NIFTY_SPOT')">NIFTY 50</button>
-        </div>
+      <div class="tabs">
+        <button id="tab_ERZ_PE" class="active" onclick="selectLeg('ERZ_PE')">ERZ PE</button>
+        <button id="tab_ERZ_CE" onclick="selectLeg('ERZ_CE')">ERZ CE</button>
+        <button id="tab_ATM_PE" onclick="selectLeg('ATM_PE')">ATM PE</button>
+        <button id="tab_ATM_CE" onclick="selectLeg('ATM_CE')">ATM CE</button>
       </div>
     </div>
     <div id="chartContainer"></div>
@@ -194,11 +197,26 @@ window._niftyChartMode = 'options_sr';
 fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.nifty_chart_levels) window._niftyChartMode = c.nifty_chart_levels;}).catch(()=>{});
 
 
+    const niftyChartEl = document.getElementById('niftyChartContainer');
+    niftyChartEl.style.position = 'relative';
+    const zoneCanvas = document.createElement('canvas');
+    zoneCanvas.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:10;';
+    niftyChartEl.appendChild(zoneCanvas);
+    const niftyChart = LightweightCharts.createChart(niftyChartEl, {
+      layout: { background: { color: '#0b0f19' }, textColor: '#94a3b8' },
+      grid: { vertLines: { color: '#1e293b' }, horzLines: { color: '#1e293b' } },
+      timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#222d44' },
+      rightPriceScale: { borderColor: '#222d44' },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    });
+    const niftyCandleSeries = niftyChart.addCandlestickSeries({
+      upColor: '#10b981', downColor: '#ef4444',
+      borderUpColor: '#10b981', borderDownColor: '#ef4444',
+      wickUpColor: '#10b981', wickDownColor: '#ef4444',
+    });
+    let niftyPriceLines = [];
+
     const chartEl = document.getElementById('chartContainer');
-      chartEl.style.position = 'relative';
-      const zoneCanvas = document.createElement('canvas');
-      zoneCanvas.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:10;';
-      chartEl.appendChild(zoneCanvas);
     const chart = LightweightCharts.createChart(chartEl, {
       layout: { background: { color: '#0b0f19' }, textColor: '#94a3b8' },
       grid: { vertLines: { color: '#1e293b' }, horzLines: { color: '#1e293b' } },
@@ -214,213 +232,212 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
     });
 
     let _lastZoneKey = "";
-      function renderZones(force = false) {
-        const w = chartEl.clientWidth, h = chartEl.clientHeight;
-        if (zoneCanvas.width !== w || zoneCanvas.height !== h) {
-          zoneCanvas.width = w; zoneCanvas.height = h;
-          force = true;
-        }
-        const ctx = zoneCanvas.getContext('2d');
-        if (selectedLeg !== 'NIFTY_SPOT' || !latestSnapshot || !latestSnapshot.levels) {
-          if (_lastZoneKey !== "NONE" || force) {
-            ctx.clearRect(0, 0, w, h);
-            _lastZoneKey = "NONE";
-          }
-          return;
-        }
-        const L = latestSnapshot.levels;
-        const tzMid = Number(L.tz_mid) || (L.prev_day_mid ? Math.round(Number(L.prev_day_mid) / 50) * 50 : 0);
-        const tzLo = Number(L.tz_low) || (tzMid ? tzMid - 30 : 0);
-        const tzHi = Number(L.tz_high) || (tzMid ? tzMid + 30 : 0);
-        if (!tzLo || !tzHi) return;
-
-        const yUp = candleSeries.priceToCoordinate(tzMid + 150);
-        const yTzHi = candleSeries.priceToCoordinate(tzHi);
-        const yTzLo = candleSeries.priceToCoordinate(tzLo);
-        const yDn = candleSeries.priceToCoordinate(tzMid - 150);
-        const key = `${w}|${h}|${yUp}|${yTzHi}|${yTzLo}|${yDn}`;
-        if (!force && key === _lastZoneKey) return;
-        _lastZoneKey = key;
-
-        ctx.clearRect(0, 0, w, h);
-        const plotW = Math.max(0, w - 62);
-        const plotH = Math.max(0, h - 26);
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, plotW, plotH);
-        ctx.clip();
-
-        if (yUp !== null && yTzHi !== null) {
-          ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
-          ctx.fillRect(0, Math.min(yUp, yTzHi), plotW, Math.abs(yTzHi - yUp));
-        }
-        if (yTzHi !== null && yTzLo !== null) {
-          ctx.fillStyle = 'rgba(148, 163, 184, 0.30)';
-          ctx.fillRect(0, Math.min(yTzHi, yTzLo), plotW, Math.abs(yTzLo - yTzHi));
-        }
-        if (yTzLo !== null && yDn !== null) {
-          ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
-          ctx.fillRect(0, Math.min(yTzLo, yDn), plotW, Math.abs(yDn - yTzLo));
-        }
-        ctx.lineWidth = 1;
-        if (yUp !== null) { ctx.strokeStyle = 'rgba(234, 179, 8, 0.55)'; ctx.beginPath(); ctx.moveTo(0, yUp); ctx.lineTo(plotW, yUp); ctx.stroke(); }
-        if (yDn !== null) { ctx.strokeStyle = 'rgba(234, 179, 8, 0.55)'; ctx.beginPath(); ctx.moveTo(0, yDn); ctx.lineTo(plotW, yDn); ctx.stroke(); }
-        if (yTzHi !== null) { ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)'; ctx.beginPath(); ctx.moveTo(0, yTzHi); ctx.lineTo(plotW, yTzHi); ctx.stroke(); }
-        if (yTzLo !== null) { ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)'; ctx.beginPath(); ctx.moveTo(0, yTzLo); ctx.lineTo(plotW, yTzLo); ctx.stroke(); }
-        ctx.restore();
+    function renderZones(force = false) {
+      const w = niftyChartEl.clientWidth, h = niftyChartEl.clientHeight;
+      if (zoneCanvas.width !== w || zoneCanvas.height !== h) {
+        zoneCanvas.width = w; zoneCanvas.height = h;
+        force = true;
       }
-      (function trackZonesLoop() {
-        renderZones(false);
-        requestAnimationFrame(trackZonesLoop);
-      })();
-      window.addEventListener('resize', () => {
-        chart.applyOptions({ width: chartEl.clientWidth });
-        renderZones(true);
-      });
+      const ctx = zoneCanvas.getContext('2d');
+      if (!latestSnapshot || !latestSnapshot.levels) {
+        if (_lastZoneKey !== "NONE" || force) {
+          ctx.clearRect(0, 0, w, h);
+          _lastZoneKey = "NONE";
+        }
+        return;
+      }
+      const L = latestSnapshot.levels;
+      const tzMid = Number(L.tz_mid) || (L.prev_day_mid ? Math.round(Number(L.prev_day_mid) / 50) * 50 : 0);
+      const tzLo = Number(L.tz_low) || (tzMid ? tzMid - 30 : 0);
+      const tzHi = Number(L.tz_high) || (tzMid ? tzMid + 30 : 0);
+      if (!tzLo || !tzHi) return;
 
-      function drawReferenceLines(d) {
-        priceLines.forEach(l => candleSeries.removePriceLine(l));
-        priceLines = [];
-        if (!d || !d.levels) return;
-        const L = d.levels;
-        const addLevelLine = (price, title, color, style = LightweightCharts.LineStyle.Solid) => {
-          if (!price || Number(price) <= 0) return;
-          priceLines.push(candleSeries.createPriceLine({
-            price: Number(price),
-            color,
-            lineWidth: 2,
-            lineStyle: style,
-            axisLabelVisible: true,
-            title
+      const yUp = niftyCandleSeries.priceToCoordinate(tzMid + 150);
+      const yTzHi = niftyCandleSeries.priceToCoordinate(tzHi);
+      const yTzLo = niftyCandleSeries.priceToCoordinate(tzLo);
+      const yDn = niftyCandleSeries.priceToCoordinate(tzMid - 150);
+      const key = `${w}|${h}|${yUp}|${yTzHi}|${yTzLo}|${yDn}`;
+      if (!force && key === _lastZoneKey) return;
+      _lastZoneKey = key;
+
+      ctx.clearRect(0, 0, w, h);
+      const plotW = Math.max(0, w - 62);
+      const plotH = Math.max(0, h - 26);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, plotW, plotH);
+      ctx.clip();
+
+      if (yUp !== null && yTzHi !== null) {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
+        ctx.fillRect(0, Math.min(yUp, yTzHi), plotW, Math.abs(yTzHi - yUp));
+      }
+      if (yTzHi !== null && yTzLo !== null) {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.30)';
+        ctx.fillRect(0, Math.min(yTzHi, yTzLo), plotW, Math.abs(yTzLo - yTzHi));
+      }
+      if (yTzLo !== null && yDn !== null) {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
+        ctx.fillRect(0, Math.min(yTzLo, yDn), plotW, Math.abs(yDn - yTzLo));
+      }
+      ctx.lineWidth = 1;
+      if (yUp !== null) { ctx.strokeStyle = 'rgba(234, 179, 8, 0.55)'; ctx.beginPath(); ctx.moveTo(0, yUp); ctx.lineTo(plotW, yUp); ctx.stroke(); }
+      if (yDn !== null) { ctx.strokeStyle = 'rgba(234, 179, 8, 0.55)'; ctx.beginPath(); ctx.moveTo(0, yDn); ctx.lineTo(plotW, yDn); ctx.stroke(); }
+      if (yTzHi !== null) { ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)'; ctx.beginPath(); ctx.moveTo(0, yTzHi); ctx.lineTo(plotW, yTzHi); ctx.stroke(); }
+      if (yTzLo !== null) { ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)'; ctx.beginPath(); ctx.moveTo(0, yTzLo); ctx.lineTo(plotW, yTzLo); ctx.stroke(); }
+      ctx.restore();
+    }
+    (function trackZonesLoop() {
+      renderZones(false);
+      requestAnimationFrame(trackZonesLoop);
+    })();
+    window.addEventListener('resize', () => {
+      niftyChart.applyOptions({ width: niftyChartEl.clientWidth });
+      chart.applyOptions({ width: chartEl.clientWidth });
+      renderZones(true);
+    });
+
+    function drawNiftyReferenceLines(d) {
+      niftyPriceLines.forEach(l => niftyCandleSeries.removePriceLine(l));
+      niftyPriceLines = [];
+      if (!d || !d.levels) return;
+      const L = d.levels;
+      const addNiftyLine = (price, title, color, style = LightweightCharts.LineStyle.Solid) => {
+        if (!price || Number(price) <= 0) return;
+        niftyPriceLines.push(niftyCandleSeries.createPriceLine({
+          price: Number(price),
+          color,
+          lineWidth: 2,
+          lineStyle: style,
+          axisLabelVisible: true,
+          title
+        }));
+      };
+      const zMid = Number(L.tz_mid) || (L.prev_day_mid ? Math.round(Number(L.prev_day_mid) / 50) * 50 : 0);
+      const zLo = Number(L.tz_low) || (zMid ? zMid - 30 : 0);
+      const zHi = Number(L.tz_high) || (zMid ? zMid + 30 : 0);
+      document.getElementById('niftyChartTitle').textContent = `NIFTY 50 — BEP: ${L.bep_lower}–${L.bep_upper} | TZ: ${zLo}–${zHi}`;
+      const mode = window._niftyChartMode || 'options_sr';
+      if (mode === 'options_sr' || mode === 'both') {
+        addNiftyLine(L.bep_upper, 'BEP+', '#f59e0b', LightweightCharts.LineStyle.Solid);
+        addNiftyLine(L.bep_lower, 'BEP-', '#f59e0b', LightweightCharts.LineStyle.Solid);
+        addNiftyLine(zHi, 'TZ+', '#fb923c', LightweightCharts.LineStyle.Dashed);
+        addNiftyLine(zLo, 'TZ-', '#fb923c', LightweightCharts.LineStyle.Dashed);
+        addNiftyLine(L.atm_strike, 'ATM', '#3b82f6', LightweightCharts.LineStyle.Solid);
+      }
+      if (mode === 'pivots' || mode === 'both') {
+        const cpr = (L.instruments && L.instruments.NIFTY_SPOT && L.instruments.NIFTY_SPOT.cpr) || {};
+        const addLineOnly = (p, color, style) => {
+          if (!p || Number(p) <= 0) return;
+          niftyPriceLines.push(niftyCandleSeries.createPriceLine({
+            price: Number(p), color, lineWidth: 1, lineStyle: style, axisLabelVisible: false, title: ''
           }));
         };
+        addLineOnly(cpr.tc, '#38bdf8', LightweightCharts.LineStyle.Dashed);
+        addLineOnly(cpr.p, '#3b82f6', LightweightCharts.LineStyle.Solid);
+        addLineOnly(cpr.bc, '#38bdf8', LightweightCharts.LineStyle.Dashed);
+        addLineOnly(cpr.r1, '#10b981', LightweightCharts.LineStyle.Dotted);
+        addLineOnly(cpr.r2, '#10b981', LightweightCharts.LineStyle.Dashed);
+        addLineOnly(cpr.r3, '#10b981', LightweightCharts.LineStyle.Solid);
+        addLineOnly(cpr.r4, '#34d399', LightweightCharts.LineStyle.Solid);
+        addLineOnly(cpr.s1, '#ef4444', LightweightCharts.LineStyle.Dotted);
+        addLineOnly(cpr.s2, '#ef4444', LightweightCharts.LineStyle.Dashed);
+        addLineOnly(cpr.s3, '#ef4444', LightweightCharts.LineStyle.Solid);
+        addLineOnly(cpr.s4, '#f87171', LightweightCharts.LineStyle.Solid);
+      }
+    }
 
-        if (selectedLeg === 'NIFTY_SPOT') {
-          const zMid = Number(L.tz_mid) || (L.prev_day_mid ? Math.round(Number(L.prev_day_mid) / 50) * 50 : 0);
-          const zLo = Number(L.tz_low) || (zMid ? zMid - 30 : 0);
-          const zHi = Number(L.tz_high) || (zMid ? zMid + 30 : 0);
-          document.getElementById('chartTitle').textContent = `NIFTY 50 — BEP: ${L.bep_lower}–${L.bep_upper} | TZ: ${zLo}–${zHi}`;
-          const mode = window._niftyChartMode || 'options_sr';
-          if (mode === 'options_sr' || mode === 'both') {
-            addLevelLine(L.bep_upper, 'BEP+', '#f59e0b', LightweightCharts.LineStyle.Solid);
-            addLevelLine(L.bep_lower, 'BEP-', '#f59e0b', LightweightCharts.LineStyle.Solid);
-            addLevelLine(zHi, 'TZ+', '#fb923c', LightweightCharts.LineStyle.Dashed);
-            addLevelLine(zLo, 'TZ-', '#fb923c', LightweightCharts.LineStyle.Dashed);
-            addLevelLine(L.atm_strike, 'ATM', '#3b82f6', LightweightCharts.LineStyle.Solid);
-          }
-          if (mode === 'pivots' || mode === 'both') {
-          const cpr = (L.instruments && L.instruments.NIFTY_SPOT && L.instruments.NIFTY_SPOT.cpr) || {};
-          const addLineOnly = (p, color, style) => {
-            if (!p || Number(p) <= 0) return;
-            priceLines.push(candleSeries.createPriceLine({
-              price: Number(p), color, lineWidth: 1, lineStyle: style, axisLabelVisible: false, title: ''
-            }));
-          };
-          addLineOnly(cpr.tc, '#38bdf8', LightweightCharts.LineStyle.Dashed);
-          addLineOnly(cpr.p, '#3b82f6', LightweightCharts.LineStyle.Solid);
-          addLineOnly(cpr.bc, '#38bdf8', LightweightCharts.LineStyle.Dashed);
-          addLineOnly(cpr.r1, '#10b981', LightweightCharts.LineStyle.Dotted);
-          addLineOnly(cpr.r2, '#10b981', LightweightCharts.LineStyle.Dashed);
-          addLineOnly(cpr.r3, '#10b981', LightweightCharts.LineStyle.Solid);
-          addLineOnly(cpr.r4, '#34d399', LightweightCharts.LineStyle.Solid);
-          addLineOnly(cpr.s1, '#ef4444', LightweightCharts.LineStyle.Dotted);
-          addLineOnly(cpr.s2, '#ef4444', LightweightCharts.LineStyle.Dashed);
-          addLineOnly(cpr.s3, '#ef4444', LightweightCharts.LineStyle.Solid);
-          addLineOnly(cpr.s4, '#f87171', LightweightCharts.LineStyle.Solid);
-          }
-        } else if (selectedLeg === 'ATM_PE') {
-          document.getElementById('chartTitle').textContent = `${L.atm_strike} PE (Order) — Mid: ₹${L.straddle_mid} | Sum: ₹${L.straddle_sum}`;
-          addLevelLine(L.straddle_mid, 'Mid', '#3b82f6', LightweightCharts.LineStyle.Solid);
-          addLevelLine(L.bep_points, 'BEP', '#f59e0b', LightweightCharts.LineStyle.Solid);
-          addLevelLine(L.straddle_sum, 'SS', '#a855f7', LightweightCharts.LineStyle.Dotted);
-          const peMeta = L.instruments && L.instruments.ATM_PE;
-          if (peMeta && peMeta.prev_high) addLevelLine(peMeta.prev_high, 'PH', '#ef4444', LightweightCharts.LineStyle.Dashed);
-          if (peMeta && peMeta.prev_low) addLevelLine(peMeta.prev_low, 'PL', '#10b981', LightweightCharts.LineStyle.Dashed);
-        } else if (selectedLeg === 'ATM_CE') {
-          document.getElementById('chartTitle').textContent = `${L.atm_strike} CE (Order) — Mid: ₹${L.straddle_mid} | Sum: ₹${L.straddle_sum}`;
-          addLevelLine(L.straddle_mid, 'Mid', '#3b82f6', LightweightCharts.LineStyle.Solid);
-          addLevelLine(L.bep_points, 'BEP', '#f59e0b', LightweightCharts.LineStyle.Solid);
-          addLevelLine(L.straddle_sum, 'SS', '#a855f7', LightweightCharts.LineStyle.Dotted);
-          const ceMeta = L.instruments && L.instruments.ATM_CE;
-          if (ceMeta && ceMeta.prev_high) addLevelLine(ceMeta.prev_high, 'PH', '#ef4444', LightweightCharts.LineStyle.Dashed);
-          if (ceMeta && ceMeta.prev_low) addLevelLine(ceMeta.prev_low, 'PL', '#10b981', LightweightCharts.LineStyle.Dashed);
-        } else if (selectedLeg === 'ERZ_PE') {
-          document.getElementById('chartTitle').textContent = `${L.erz_pe_strike} PE (ERZ Trigger) — IV: ₹${L.erz_pe_iv}`;
-          addLevelLine(L.prev_erz_pe_iv, 'Y-IV', '#f59e0b', LightweightCharts.LineStyle.Dashed);
-          addLevelLine(L.today_erz_pe_iv, 'T-IV', '#10b981', LightweightCharts.LineStyle.Solid);
-          const totR = L.erz_total_range || Math.abs(L.erz_pe_strike - L.erz_ce_strike);
-          if (totR) addLevelLine(totR, 'TR', '#ef4444', LightweightCharts.LineStyle.Dotted);
-          const erzMeta = L.instruments && L.instruments.ERZ_PE;
-          if (erzMeta && erzMeta.prev_high) addLevelLine(erzMeta.prev_high, 'PH', '#a855f7', LightweightCharts.LineStyle.Dashed);
-          if (erzMeta && erzMeta.prev_low) addLevelLine(erzMeta.prev_low, 'PL', '#3b82f6', LightweightCharts.LineStyle.Dashed);
-        } else if (selectedLeg === 'ERZ_CE') {
-          document.getElementById('chartTitle').textContent = `${L.erz_ce_strike} CE (ERZ Trigger) — IV: ₹${L.erz_ce_iv}`;
-          addLevelLine(L.prev_erz_ce_iv, 'Y-IV', '#f59e0b', LightweightCharts.LineStyle.Dashed);
-          addLevelLine(L.today_erz_ce_iv, 'T-IV', '#10b981', LightweightCharts.LineStyle.Solid);
-          const totR = L.erz_total_range || Math.abs(L.erz_pe_strike - L.erz_ce_strike);
-          if (totR) addLevelLine(totR, 'TR', '#ef4444', LightweightCharts.LineStyle.Dotted);
-          const erzMeta = L.instruments && L.instruments.ERZ_CE;
-          if (erzMeta && erzMeta.prev_high) addLevelLine(erzMeta.prev_high, 'PH', '#a855f7', LightweightCharts.LineStyle.Dashed);
-          if (erzMeta && erzMeta.prev_low) addLevelLine(erzMeta.prev_low, 'PL', '#3b82f6', LightweightCharts.LineStyle.Dashed);
+    function drawReferenceLines(d) {
+      drawNiftyReferenceLines(d);
+      priceLines.forEach(l => candleSeries.removePriceLine(l));
+      priceLines = [];
+      if (!d || !d.levels) return;
+      const L = d.levels;
+      const addLevelLine = (price, title, color, style = LightweightCharts.LineStyle.Solid) => {
+        if (!price || Number(price) <= 0) return;
+        priceLines.push(candleSeries.createPriceLine({
+          price: Number(price),
+          color,
+          lineWidth: 2,
+          lineStyle: style,
+          axisLabelVisible: true,
+          title
+        }));
+      };
+
+      if (selectedLeg === 'ATM_PE') {
+        document.getElementById('chartTitle').textContent = `${L.atm_strike} PE (Order) — Mid: ₹${L.straddle_mid} | Sum: ₹${L.straddle_sum}`;
+        addLevelLine(L.straddle_mid, 'Mid', '#3b82f6', LightweightCharts.LineStyle.Solid);
+        addLevelLine(L.bep_points, 'BEP', '#f59e0b', LightweightCharts.LineStyle.Solid);
+        addLevelLine(L.straddle_sum, 'SS', '#a855f7', LightweightCharts.LineStyle.Dotted);
+        const peMeta = L.instruments && L.instruments.ATM_PE;
+        if (peMeta && peMeta.prev_high) addLevelLine(peMeta.prev_high, 'PH', '#ef4444', LightweightCharts.LineStyle.Dashed);
+        if (peMeta && peMeta.prev_low) addLevelLine(peMeta.prev_low, 'PL', '#10b981', LightweightCharts.LineStyle.Dashed);
+      } else if (selectedLeg === 'ATM_CE') {
+        document.getElementById('chartTitle').textContent = `${L.atm_strike} CE (Order) — Mid: ₹${L.straddle_mid} | Sum: ₹${L.straddle_sum}`;
+        addLevelLine(L.straddle_mid, 'Mid', '#3b82f6', LightweightCharts.LineStyle.Solid);
+        addLevelLine(L.bep_points, 'BEP', '#f59e0b', LightweightCharts.LineStyle.Solid);
+        addLevelLine(L.straddle_sum, 'SS', '#a855f7', LightweightCharts.LineStyle.Dotted);
+        const ceMeta = L.instruments && L.instruments.ATM_CE;
+        if (ceMeta && ceMeta.prev_high) addLevelLine(ceMeta.prev_high, 'PH', '#ef4444', LightweightCharts.LineStyle.Dashed);
+        if (ceMeta && ceMeta.prev_low) addLevelLine(ceMeta.prev_low, 'PL', '#10b981', LightweightCharts.LineStyle.Dashed);
+      } else if (selectedLeg === 'ERZ_PE') {
+        document.getElementById('chartTitle').textContent = `${L.erz_pe_strike} PE (ERZ Trigger) — IV: ₹${L.erz_pe_iv}`;
+        addLevelLine(L.prev_erz_pe_iv, 'Y-IV', '#f59e0b', LightweightCharts.LineStyle.Dashed);
+        addLevelLine(L.today_erz_pe_iv, 'T-IV', '#10b981', LightweightCharts.LineStyle.Solid);
+        const totR = L.erz_total_range || Math.abs(L.erz_pe_strike - L.erz_ce_strike);
+        if (totR) addLevelLine(totR, 'TR', '#ef4444', LightweightCharts.LineStyle.Dotted);
+        const erzMeta = L.instruments && L.instruments.ERZ_PE;
+        if (erzMeta && erzMeta.prev_high) addLevelLine(erzMeta.prev_high, 'PH', '#a855f7', LightweightCharts.LineStyle.Dashed);
+        if (erzMeta && erzMeta.prev_low) addLevelLine(erzMeta.prev_low, 'PL', '#3b82f6', LightweightCharts.LineStyle.Dashed);
+      } else if (selectedLeg === 'ERZ_CE') {
+        document.getElementById('chartTitle').textContent = `${L.erz_ce_strike} CE (ERZ Trigger) — IV: ₹${L.erz_ce_iv}`;
+        addLevelLine(L.prev_erz_ce_iv, 'Y-IV', '#f59e0b', LightweightCharts.LineStyle.Dashed);
+        addLevelLine(L.today_erz_ce_iv, 'T-IV', '#10b981', LightweightCharts.LineStyle.Solid);
+        const totR = L.erz_total_range || Math.abs(L.erz_pe_strike - L.erz_ce_strike);
+        if (totR) addLevelLine(totR, 'TR', '#ef4444', LightweightCharts.LineStyle.Dotted);
+        const erzMeta = L.instruments && L.instruments.ERZ_CE;
+        if (erzMeta && erzMeta.prev_high) addLevelLine(erzMeta.prev_high, 'PH', '#a855f7', LightweightCharts.LineStyle.Dashed);
+        if (erzMeta && erzMeta.prev_low) addLevelLine(erzMeta.prev_low, 'PL', '#3b82f6', LightweightCharts.LineStyle.Dashed);
+      }
+    }
+
+    async function loadNiftyChartHistory() {
+      try {
+        const res = await fetch('/api/candles/NIFTY_SPOT');
+        const data = await res.json();
+        if (data.bars && data.bars.length > 0) {
+          niftyCandleSeries.setData(data.bars);
+          niftyChart.priceScale('right').applyOptions({ autoScale: true });
+          niftyChart.timeScale().fitContent();
+          niftyChart.timeScale().scrollToRealTime();
         }
-      }
+        drawNiftyReferenceLines(latestSnapshot);
+        setTimeout(() => renderZones(true), 80);
+        setTimeout(() => renderZones(true), 300);
+      } catch (err) {}
+    }
 
-      let chartCtrl = null;
-      const savedRanges = {};
-      function isAutoFitEnabled() {
-        const el = document.getElementById('chartAutoFitChk');
-        return el ? el.checked : true;
-      }
-      function applyAutoFitNow() {
-        chart.priceScale('right').applyOptions({ autoScale: true });
-        chart.timeScale().fitContent();
-        chart.timeScale().scrollToRealTime();
-        renderZones(true);
-      }
-      function toggleChartAutoFit(enabled) {
-        try { localStorage.setItem('ott_chart_autofit', enabled ? 'true' : 'false'); } catch (e) {}
-        if (enabled) {
-          applyAutoFitNow();
-        }
-      }
-      (function initAutoFitPref() {
-        try {
-          const pref = localStorage.getItem('ott_chart_autofit');
-          const el = document.getElementById('chartAutoFitChk');
-          if (el && pref !== null) el.checked = (pref === 'true');
-        } catch (e) {}
-      })();
-
+    let chartCtrl = null;
     async function loadChartHistory(leg) {
       try {
         if (chartCtrl) chartCtrl.abort();
         chartCtrl = new AbortController();
-        const autoFit = isAutoFitEnabled();
-        if (autoFit) {
-          candleSeries.setData([]);
-          chart.priceScale('right').applyOptions({ autoScale: true });
-        }
+        candleSeries.setData([]);
+        chart.priceScale('right').applyOptions({ autoScale: true });
         const res = await fetch(`/api/candles/${leg}`, { signal: chartCtrl.signal });
         const data = await res.json();
         if (data.bars && data.bars.length > 0) {
           candleSeries.setData(data.bars);
-          if (autoFit) {
-            chart.priceScale('right').applyOptions({ autoScale: true });
-            chart.timeScale().fitContent();
-            chart.timeScale().scrollToRealTime();
-          } else if (savedRanges[leg]) {
-            chart.timeScale().setVisibleLogicalRange(savedRanges[leg]);
-          }
+          chart.priceScale('right').applyOptions({ autoScale: true });
+          chart.timeScale().fitContent();
+          chart.timeScale().scrollToRealTime();
         }
-        drawReferenceLines(latestSnapshot); setTimeout(renderZones, 80); setTimeout(renderZones, 300);
+        drawReferenceLines(latestSnapshot);
       } catch (err) {}
     }
 
     function selectLeg(leg) {
-      try {
-        const rng = chart.timeScale().getVisibleLogicalRange();
-        if (rng) savedRanges[selectedLeg] = rng;
-      } catch (e) {}
       selectedLeg = leg;
       document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
       const btn = document.getElementById(`tab_${leg}`);
@@ -436,6 +453,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       return `<div class="row"><div><strong>${title}</strong><div style="font-size:11px;color:var(--muted)">${extra}</div></div><div><strong>${ltp.toFixed(2)}</strong> ${tag}</div></div>`;
     }
 
+    loadNiftyChartHistory();
     loadChartHistory(selectedLeg);
 
     const es = new EventSource('/api/stream');
@@ -447,8 +465,12 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
 
       try {
         if (firstLoad) drawReferenceLines(d);
+        if (d.live_bars && d.live_bars.NIFTY_SPOT) {
+          niftyCandleSeries.update(d.live_bars.NIFTY_SPOT);
+          renderZones();
+        }
         if (d.live_bars && d.live_bars[selectedLeg]) {
-          candleSeries.update(d.live_bars[selectedLeg]); renderZones();
+          candleSeries.update(d.live_bars[selectedLeg]);
         }
       } catch (err) {
         console.warn("Chart live update skipped:", err);
