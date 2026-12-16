@@ -65,7 +65,7 @@ class SignalEngine:
         self.last_tick_time = "--:--:--"
         self._running = False
 
-        tracked = ("NIFTY_SPOT", "ATM_CE", "ATM_PE", "ERZ_CE", "ERZ_PE")
+        tracked = ("NIFTY_SPOT", "ATM_CE", "ATM_PE", "ERZ_CE", "ERZ_PE", "ERZ_OTM_PE", "ERZ_OTM_CE")
         self.cur_candles = {}
         self.hist_candles = {k: deque(maxlen=150) for k in tracked}
         self.upper_bep_absorbed = False
@@ -665,6 +665,30 @@ class SignalEngine:
                     "prev_low": round(float(info.get("ce_prev_low") or 0.0)),
                     "iv": 0.0,
                 }
+
+        if (not (insts.get("ERZ_OTM_PE") or {}).get("security_id") or not (insts.get("ERZ_OTM_CE") or {}).get("security_id")) and ec_st > 0 and ep_st > 0:
+            import csv as _csv, glob as _glob
+            exp = str(lv.get("expiry") or "")
+            for cpath in _glob.glob("*.csv") + _glob.glob("/tmp/*.csv"):
+                try:
+                    with open(cpath, "r", encoding="utf-8", errors="ignore") as _f:
+                        for row in _csv.DictReader(_f):
+                            sym = (row.get("SEM_TRADING_SYMBOL") or row.get("SM_SYMBOL_NAME") or "").upper()
+                            if not sym.startswith("NIFTY") or sym.startswith("NIFTYNXT") or sym.startswith("NIFTYIT"):
+                                continue
+                            if exp and exp not in str(row.get("SEM_EXPIRY_DATE") or ""):
+                                continue
+                            st_val = int(float(row.get("SEM_STRIKE_PRICE") or 0))
+                            opt_t = (row.get("SEM_OPTION_TYPE") or "").upper()
+                            sid = str(row.get("SEM_SMST_SECURITY_ID") or "").strip()
+                            if st_val == ec_st and opt_t == "PE" and sid and "ERZ_OTM_PE" not in insts:
+                                insts["ERZ_OTM_PE"] = {"security_id": sid, "segment": "NSE_FNO", "strike": ec_st, "type": "PE", "prev_close": 0.0, "prev_high": 0.0, "prev_low": 0.0, "iv": 0.0}
+                            elif st_val == ep_st and opt_t == "CE" and sid and "ERZ_OTM_CE" not in insts:
+                                insts["ERZ_OTM_CE"] = {"security_id": sid, "segment": "NSE_FNO", "strike": ep_st, "type": "CE", "prev_close": 0.0, "prev_high": 0.0, "prev_low": 0.0, "iv": 0.0}
+                    if "ERZ_OTM_PE" in insts and "ERZ_OTM_CE" in insts:
+                        break
+                except Exception:
+                    pass
 
     def _evaluate_erz_edge_only(self, spot: float, live_fut: float, atm_ce: float, atm_pe: float, erz_ce: float, erz_pe: float, open_trade):
         import sqlite3 as _sq

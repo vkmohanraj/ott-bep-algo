@@ -119,8 +119,8 @@
           <button id="tab_ERZ_CE" onclick="selectLeg('ERZ_CE')">ERZ CE</button>
           <button id="tab_ATM_PE" onclick="selectLeg('ATM_PE')">ATM PE</button>
           <button id="tab_ATM_CE" onclick="selectLeg('ATM_CE')">ATM CE</button>
-        <button id="btnErzOtmPe" onclick="selectLeg('ERZ_OTM_PE')">25800 PE</button>
-        <button id="btnErzOtmCe" onclick="selectLeg('ERZ_OTM_CE')">26200 CE</button>
+        <button id="tab_ERZ_OTM_PE" onclick="selectLeg('ERZ_OTM_PE')">25800 PE</button>
+        <button id="tab_ERZ_OTM_CE" onclick="selectLeg('ERZ_OTM_CE')">26200 CE</button>
         </div>
       </div>
     </div>
@@ -312,8 +312,8 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       niftyPriceLines = [];
       if (!d || !d.levels) return;
       const L = d.levels;
-      if (L && L.erz_ce_strike && document.getElementById('btnErzOtmPe')) document.getElementById('btnErzOtmPe').textContent = `${L.erz_ce_strike} PE`;
-      if (L && L.erz_pe_strike && document.getElementById('btnErzOtmCe')) document.getElementById('btnErzOtmCe').textContent = `${L.erz_pe_strike} CE`;
+      if (L && L.erz_ce_strike && document.getElementById('tab_ERZ_OTM_PE')) document.getElementById('tab_ERZ_OTM_PE').textContent = `${L.erz_ce_strike} PE`;
+      if (L && L.erz_pe_strike && document.getElementById('tab_ERZ_OTM_CE')) document.getElementById('tab_ERZ_OTM_CE').textContent = `${L.erz_pe_strike} CE`;
       const addNiftyLine = (price, title, color, style = LightweightCharts.LineStyle.Solid) => {
         if (!price || Number(price) <= 0) return;
         niftyPriceLines.push(niftyCandleSeries.createPriceLine({
@@ -402,6 +402,16 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
         const ceMeta = L.instruments && L.instruments.ATM_CE;
         if (ceMeta && ceMeta.prev_high) addLevelLine(ceMeta.prev_high, 'PH', '#ef4444', LightweightCharts.LineStyle.Dashed);
         if (ceMeta && ceMeta.prev_low) addLevelLine(ceMeta.prev_low, 'PL', '#10b981', LightweightCharts.LineStyle.Dashed);
+      } else if (selectedLeg === 'ERZ_OTM_PE' || selectedLeg === 'ERZ_OTM_CE') {
+        const otmMeta = L.instruments && L.instruments[selectedLeg];
+        const titleEl = document.getElementById('chartTitle') || document.querySelector('[id*="Title"]');
+        if (titleEl && otmMeta) {
+          titleEl.textContent = `${otmMeta.strike || ''} ${otmMeta.type || ''} (ERZ OTM) — PH: ₹${Math.round(otmMeta.prev_high || 0)} | PL: ₹${Math.round(otmMeta.prev_low || 0)}`;
+        }
+        if (otmMeta) {
+          if (otmMeta.prev_high) addLine(otmMeta.prev_high, '#a855f7', LightweightCharts.LineStyle.Dashed, 'PH');
+          if (otmMeta.prev_low) addLine(otmMeta.prev_low, '#3b82f6', LightweightCharts.LineStyle.Dashed, 'PL');
+        }
       } else if (selectedLeg === 'ERZ_PE') {
         document.getElementById('chartTitle').textContent = `${L.erz_pe_strike} PE (ERZ Trigger) — IV: ₹${Math.round(Number(L.erz_pe_iv || 0))}`;
         addLevelLine(L.prev_erz_pe_iv || L.erz_pe_iv, 'IV', '#10b981', LightweightCharts.LineStyle.Solid);
@@ -828,7 +838,7 @@ document.addEventListener('click', function(ev) {
   if (!b) return;
   const oc = b.getAttribute('onclick') || '';
   if (oc.includes('ERZ_PE') || oc.includes('ERZ_CE') || oc.includes('ATM_PE') || oc.includes('ATM_CE') || oc.includes('ERZ_OTM_')) {
-    ['btnErzOtmPe', 'btnErzOtmCe'].forEach(id => {
+    ['tab_ERZ_OTM_PE', 'tab_ERZ_OTM_CE'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.toggle('active', el === b);
     });
