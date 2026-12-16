@@ -648,6 +648,16 @@ class SignalEngine:
             self._erz_pe_below_seen = False
             self._atm_ce_bep_below_seen = False
             self._atm_pe_bep_below_seen = False
+            self._logged_skip_keys = set()
+
+        def _log_once(key: str, msg: str):
+            seen = getattr(self, "_logged_skip_keys", None)
+            if seen is None:
+                seen = set()
+                self._logged_skip_keys = seen
+            if key not in seen:
+                seen.add(key)
+                self.trader.log_event("FILTER", msg)
 
         ce_edge = float(self.levels.get("prev_erz_ce_iv") or self.levels.get("erz_ce_iv") or 0.0)
         pe_edge = float(self.levels.get("prev_erz_pe_iv") or self.levels.get("erz_pe_iv") or 0.0)
@@ -655,7 +665,7 @@ class SignalEngine:
         tot_rng = float(self.levels.get("erz_total_range") or 0.0)
         wide_gap = (tot_rng >= 400.0)
 
-        # Track cross-from-below eligibility so 09:15 gap spikes already far above trigger are ignored
+        # Track cross-from-below eligibility
         if now.weekday() < 5 and "09:15" <= hm <= "15:30":
             if ce_edge > 0 and 0 < erz_ce <= (ce_edge + 5.0):
                 self._erz_ce_below_seen = True
@@ -666,10 +676,10 @@ class SignalEngine:
             if bep_pts > 0 and 0 < atm_pe <= (bep_pts + 5.0):
                 self._atm_pe_bep_below_seen = True
 
-        # Manage active ERZ trade with -28 SL & 4-Stage Total-Range Ratchet Trail
+        # Manage active trade with -28 SL & 4-Stage Ratchet Trail
         if open_trade:
             ot = open_trade.get("option_type")
-            cur_ltp = float(self.prices.get(f"EXEC_{ot}") or self.prices.get(f"ERZ_{ot}") or self.prices.get(f"ATM_{ot}") or 0.0)
+            cur_ltp = float(self.prices.get(f"EXEC_{ot}") or self.prices.get(f"ATM_{ot}") or self.prices.get(f"ERZ_{ot}") or 0.0)
             ent = float(open_trade.get("entry_price") or 0.0)
             sl = float(open_trade.get("sl_price") or 0.0)
             if cur_ltp > 0 and ent > 0:
@@ -699,7 +709,7 @@ class SignalEngine:
                         _c.execute("UPDATE paper_trades SET sl_price = ?, breakeven_moved = ? WHERE id = ?", (new_sl, be_flag, open_trade["id"]))
                         _c.commit()
                         _c.close()
-                    self.trader.log_event("TRAIL", f"ERZ Ratchet Lock: SL -> {new_sl:.2f} (LTP {cur_ltp:.2f}, Gain {gain:+.1f} pts)")
+                    self.trader.log_event("TRAIL", f"Ratchet Lock: SL -> {new_sl:.2f} (LTP {cur_ltp:.2f}, Gain {gain:+.1f} pts)")
             self.trader.on_tick(self.prices)
             return
 
@@ -733,108 +743,81 @@ class SignalEngine:
 
         tz_hi = float(self.levels.get("tz_high") or 0.0)
         tz_lo = float(self.levels.get("tz_low") or 0.0)
-        bep_hi = float(self.levels.get("bep_upper") or 0.0)
-        bep_lo = float(self.levels.get("bep_lower") or 0.0)
         open_sp = float(getattr(self, "day_open_spot", 0.0) or 0.0)
 
         pcr_all = float(self.levels.get("oi_pcr") or 0.0)
         cpcr = float(self.levels.get("oi_chg_pcr") or 0.0)
         net_oi = float(self.levels.get("oi_net_diff_cr") or 0.0)
-        oi_vel = 0.0
-        if self.cfg.get("db_path"):
-            try:
-                _c = _sq.connect(self.cfg["db_path"])
-                _rows = _c.execute("SELECT pe_chg_cr - ce_chg_cr FROM oi_snapshots WHERE trade_date = ? ORDER BY id DESC LIMIT 12", (td,)).fetchall()
-                _c.close()
-                if len(_rows) >= 3:
-                    oi_vel = round(float(_rows[0][0] or 0.0) - float(_rows[-1][0] or 0.0), 2)
-            except Exception:
-                pass
-
         oi_uninitialized = (pcr_all == 0.0 and cpcr == 0.0 and net_oi == 0.0)
-        bull_oi = oi_uninitialized or (cpcr >= 1.15) or (net_oi >= 1.0) or (oi_vel >= 1.0)
-        bear_oi = oi_uninitialized or ((cpcr != 0.0 and cpcr <= 0.85) or (net_oi <= -1.0) or (oi_vel <= -1.0))
+        bull_oi = oi_uninitialized or (cpcr >= 1.05) or (net_oi >= 0.5)
+        bear_oi = oi_uninitialized or ((cpcr != 0.0 and cpcr <= 0.95) or (net_oi <= -0.5))
 
-        # 1. Check closed 3m ERZ_CE candle breakout above Edge IV
+        # 1. Closed 3m ERZ_CE candle breakout above Edge IV -> Buy ERZ_CE
         if ec_hist and ce_edge > 0 and id(ec_hist[-1]) != getattr(self, "_last_erz_ce_bar_id", None):
             bar = ec_hist[-1]
             self._last_erz_ce_bar_id = id(bar)
             if bar.close > bar.open and bar.close > ce_edge and erz_ce > ce_edge:
-                opt_room = (tot_rng - erz_ce) if tot_rng > 0 else 99.0
-                bep_room = (bep_hi - spot) if bep_hi > 0 else 99.0
                 tz_ok = (tz_hi <= 0) or (spot >= tz_hi - 10.0) or (tz_lo > 0 and open_sp > 0 and open_sp < tz_lo and spot > tz_lo)
                 if not getattr(self, "_erz_ce_below_seen", False):
-                    self.trader.log_event("FILTER", f"ERZ CE Edge Break skipped: Gap-open spike without cross from below ({ce_edge:.1f})")
+                    _log_once("erz_ce_gap", f"ERZ CE Edge IV ({ce_edge:.0f}) skipped: opened above IV without cross from below")
                 elif not tz_ok:
-                    self.trader.log_event("FILTER", f"ERZ CE Edge Break skipped: Spot {spot:.1f} trapped inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
+                    _log_once("erz_ce_tz", f"ERZ CE Edge Break waiting: Spot {spot:.0f} inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
                 elif not bull_oi:
-                    self.trader.log_event("FILTER", f"ERZ CE Edge Break skipped: OI not bullish (ChgPCR {cpcr:.2f}, Net {net_oi:+.1f}Cr)")
-                elif opt_room < 40.0 or bep_room < 35.0:
-                    self.trader.log_event("FILTER", f"ERZ CE Edge Break skipped: Low runway (OptRoom {opt_room:.1f}, BEPRoom {bep_room:.1f})")
+                    _log_once("erz_ce_oi", f"ERZ CE Edge Break waiting: OI not bullish (ChgPCR {cpcr:.2f})")
                 else:
                     inst_ce = (self.levels.get("instruments") or {}).get("ERZ_CE") or {}
-                    self._fire_erz_edge_trade("BUY CE", "CE", inst_ce, erz_ce, ce_edge, spot, live_fut, atm_ce, atm_pe)
+                    self._fire_erz_edge_trade("BUY CE", "CE", inst_ce, erz_ce, ce_edge, spot, live_fut, atm_ce, atm_pe, setup_name="ERZ CE Edge IV Breakout", trig_ltp=erz_ce)
                     return
 
-        # 2. Check closed 3m ERZ_PE candle breakout above Edge IV
+        # 2. Closed 3m ERZ_PE candle breakout above Edge IV -> Buy ERZ_PE
         if ep_hist and pe_edge > 0 and id(ep_hist[-1]) != getattr(self, "_last_erz_pe_bar_id", None):
             bar = ep_hist[-1]
             self._last_erz_pe_bar_id = id(bar)
             if bar.close > bar.open and bar.close > pe_edge and erz_pe > pe_edge:
-                opt_room = (tot_rng - erz_pe) if tot_rng > 0 else 99.0
-                bep_room = (spot - bep_lo) if bep_lo > 0 else 99.0
                 tz_ok = (tz_lo <= 0) or (spot <= tz_lo + 10.0) or (tz_hi > 0 and open_sp > 0 and open_sp > tz_hi and spot < tz_hi)
                 if not getattr(self, "_erz_pe_below_seen", False):
-                    self.trader.log_event("FILTER", f"ERZ PE Edge Break skipped: Gap-open spike without cross from below ({pe_edge:.1f})")
+                    _log_once("erz_pe_gap", f"ERZ PE Edge IV ({pe_edge:.0f}) skipped: opened above IV without cross from below")
                 elif not tz_ok:
-                    self.trader.log_event("FILTER", f"ERZ PE Edge Break skipped: Spot {spot:.1f} trapped inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
+                    _log_once("erz_pe_tz", f"ERZ PE Edge Break waiting: Spot {spot:.0f} inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
                 elif not bear_oi:
-                    self.trader.log_event("FILTER", f"ERZ PE Edge Break skipped: OI not bearish (ChgPCR {cpcr:.2f}, Net {net_oi:+.1f}Cr)")
-                elif opt_room < 40.0 or bep_room < 35.0:
-                    self.trader.log_event("FILTER", f"ERZ PE Edge Break skipped: Low runway (OptRoom {opt_room:.1f}, BEPRoom {bep_room:.1f})")
+                    _log_once("erz_pe_oi", f"ERZ PE Edge Break waiting: OI not bearish (ChgPCR {cpcr:.2f})")
                 else:
                     inst_pe = (self.levels.get("instruments") or {}).get("ERZ_PE") or {}
-                    self._fire_erz_edge_trade("BUY PE", "PE", inst_pe, erz_pe, pe_edge, spot, live_fut, atm_ce, atm_pe)
+                    self._fire_erz_edge_trade("BUY PE", "PE", inst_pe, erz_pe, pe_edge, spot, live_fut, atm_ce, atm_pe, setup_name="ERZ PE Edge IV Breakout", trig_ltp=erz_pe)
                     return
 
-        # 3. Wide-Gap Mode (Total Range >= 400): ATM CE/PE crossing above H/L BEP from below
+        # 3. Wide-Gap Mode (Total Range >= 400): ATM CE/PE crossing above H/L BEP from below -> Buy ATM CE/PE
         if wide_gap and bep_pts > 0:
             if ac_hist and id(ac_hist[-1]) != getattr(self, "_last_atm_ce_bep_bar_id", None):
                 bar = ac_hist[-1]
                 self._last_atm_ce_bep_bar_id = id(bar)
                 if bar.close > bar.open and bar.close > bep_pts and atm_ce > bep_pts:
-                    opt_room = (tot_rng - erz_ce) if tot_rng > 0 else 99.0
                     tz_ok = (tz_hi <= 0) or (spot >= tz_hi - 10.0) or (tz_lo > 0 and open_sp > 0 and open_sp < tz_lo and spot > tz_lo)
                     if not getattr(self, "_atm_ce_bep_below_seen", False):
-                        self.trader.log_event("FILTER", f"ATM CE H/L BEP Break skipped: Gap-open spike without cross from below ({bep_pts:.0f})")
+                        _log_once("atm_ce_gap", f"ATM CE H/L BEP ({bep_pts:.0f}) skipped: opened above BEP without cross from below")
                     elif not tz_ok:
-                        self.trader.log_event("FILTER", f"ATM CE H/L BEP Break skipped: Spot {spot:.1f} trapped inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
+                        _log_once("atm_ce_tz", f"ATM CE H/L BEP waiting: Spot {spot:.0f} inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
                     elif not bull_oi:
-                        self.trader.log_event("FILTER", f"ATM CE H/L BEP Break skipped: OI not bullish (ChgPCR {cpcr:.2f}, Net {net_oi:+.1f}Cr)")
-                    elif opt_room < 35.0:
-                        self.trader.log_event("FILTER", f"ATM CE H/L BEP Break skipped: Low ERZ runway ({opt_room:.1f} pts < 35)")
+                        _log_once("atm_ce_oi", f"ATM CE H/L BEP waiting: OI not bullish (ChgPCR {cpcr:.2f})")
                     else:
-                        inst_ce = (self.levels.get("instruments") or {}).get("ERZ_CE") or {}
-                        self._fire_erz_edge_trade("BUY CE", "CE", inst_ce, erz_ce, bep_pts, spot, live_fut, atm_ce, atm_pe, setup_name="ATM CE H/L BEP Breakout", trig_ltp=atm_ce)
+                        inst_ce = (self.levels.get("instruments") or {}).get("ATM_CE") or {}
+                        self._fire_erz_edge_trade("BUY CE", "CE", inst_ce, atm_ce, bep_pts, spot, live_fut, atm_ce, atm_pe, setup_name="ATM CE H/L BEP Breakout", trig_ltp=atm_ce)
                         return
 
             if ap_hist and id(ap_hist[-1]) != getattr(self, "_last_atm_pe_bep_bar_id", None):
                 bar = ap_hist[-1]
                 self._last_atm_pe_bep_bar_id = id(bar)
                 if bar.close > bar.open and bar.close > bep_pts and atm_pe > bep_pts:
-                    opt_room = (tot_rng - erz_pe) if tot_rng > 0 else 99.0
                     tz_ok = (tz_lo <= 0) or (spot <= tz_lo + 10.0) or (tz_hi > 0 and open_sp > 0 and open_sp > tz_hi and spot < tz_hi)
                     if not getattr(self, "_atm_pe_bep_below_seen", False):
-                        self.trader.log_event("FILTER", f"ATM PE H/L BEP Break skipped: Gap-open spike without cross from below ({bep_pts:.0f})")
+                        _log_once("atm_pe_gap", f"ATM PE H/L BEP ({bep_pts:.0f}) skipped: opened above BEP without cross from below")
                     elif not tz_ok:
-                        self.trader.log_event("FILTER", f"ATM PE H/L BEP Break skipped: Spot {spot:.1f} trapped inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
+                        _log_once("atm_pe_tz", f"ATM PE H/L BEP waiting: Spot {spot:.0f} inside TZ [{tz_lo:.0f}-{tz_hi:.0f}]")
                     elif not bear_oi:
-                        self.trader.log_event("FILTER", f"ATM PE H/L BEP Break skipped: OI not bearish (ChgPCR {cpcr:.2f}, Net {net_oi:+.1f}Cr)")
-                    elif opt_room < 35.0:
-                        self.trader.log_event("FILTER", f"ATM PE H/L BEP Break skipped: Low ERZ runway ({opt_room:.1f} pts < 35)")
+                        _log_once("atm_pe_oi", f"ATM PE H/L BEP waiting: OI not bearish (ChgPCR {cpcr:.2f})")
                     else:
-                        inst_pe = (self.levels.get("instruments") or {}).get("ERZ_PE") or {}
-                        self._fire_erz_edge_trade("BUY PE", "PE", inst_pe, erz_pe, bep_pts, spot, live_fut, atm_ce, atm_pe, setup_name="ATM PE H/L BEP Breakout", trig_ltp=atm_pe)
+                        inst_pe = (self.levels.get("instruments") or {}).get("ATM_PE") or {}
+                        self._fire_erz_edge_trade("BUY PE", "PE", inst_pe, atm_pe, bep_pts, spot, live_fut, atm_ce, atm_pe, setup_name="ATM PE H/L BEP Breakout", trig_ltp=atm_pe)
                         return
 
         self.trader.on_tick(self.prices)
