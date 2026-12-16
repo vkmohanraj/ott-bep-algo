@@ -695,7 +695,7 @@ class SignalEngine:
                         self.trader.open_trade["sl_price"] = new_sl
                         self.trader.open_trade["breakeven_moved"] = be_flag
                     if self.cfg.get("db_path"):
-                        _c = _sq.connect(self.cfg["db_path"])
+                        _c = _sq.connect(self.cfg["db_path"], timeout=10.0)
                         _c.execute("UPDATE paper_trades SET sl_price = ?, breakeven_moved = ? WHERE id = ?", (new_sl, be_flag, open_trade["id"]))
                         _c.commit()
                         _c.close()
@@ -823,7 +823,7 @@ class SignalEngine:
                 self.trader.open_trade["sl_price"] = custom_sl
                 self.trader.open_trade["target_price"] = run_tgt
             if self.cfg.get("db_path"):
-                _c = _sq.connect(self.cfg["db_path"])
+                _c = _sq.connect(self.cfg["db_path"], timeout=10.0)
                 _c.execute("UPDATE paper_trades SET sl_price = ?, target_price = ? WHERE id = ?", (custom_sl, run_tgt, trade["id"]))
                 _c.commit()
                 _c.close()
@@ -831,7 +831,8 @@ class SignalEngine:
             qty = int(self.cfg.get("lot_size", 65)) * int(self.cfg.get("lots", 1))
             sl_p = trade["sl_price"] if trade else custom_sl
             tgt_p = trade["target_price"] if trade else run_tgt
-            self.notifier.alert_signal(side, strike, opt_type, ltp, sl_p, tgt_p, qty, strike, t_val, edge_lvl, spot, bool(trade))
+            import threading as _th
+        _th.Thread(target=self.notifier.alert_signal, args=(side, strike, opt_type, ltp, sl_p, tgt_p, qty, strike, t_val, edge_lvl, spot, bool(trade)), daemon=True).start()
 
     def evaluate_strategy(self):
         import threading
@@ -1225,7 +1226,7 @@ class SignalEngine:
                     open_trade["sl_price"] = new_sl_w
                     if self.cfg.get("db_path"):
                         import sqlite3 as _sq
-                        _c = _sq.connect(self.cfg["db_path"])
+                        _c = _sq.connect(self.cfg["db_path"], timeout=10.0)
                         _c.execute("UPDATE paper_trades SET sl_price = ?, breakeven_moved = 1 WHERE id = ?", (new_sl_w, open_trade["id"]))
                         _c.commit()
                         _c.close()
