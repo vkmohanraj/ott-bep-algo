@@ -412,7 +412,7 @@ def compute_and_store_levels(cfg: dict) -> dict:
         "ERZ_PE": {**{"security_id": strikes[erz_pe_strike]["pe_id"], "segment": "NSE_FNO", "strike": erz_pe_strike, "type": "PE", "iv": erz_pe_iv}, **{f"prev_{k}": float(round(v)) for k, v in fetch_prev_ohlc(headers, strikes[erz_pe_strike]["pe_id"]).items() if k in ("high", "low")}},
 
         "ERZ_OTM_PE": {
-            "security_id": str((strikes.get(erz_ce_strike) or {}).get("pe_sec_id") or ""),
+            "security_id": str((strikes.get(erz_ce_strike) or {}).get("pe_sec_id") or (strikes.get(erz_ce_strike) or {}).get("pe_id") or ""),
             "segment": "NSE_FNO",
             "strike": erz_ce_strike,
             "type": "PE",
@@ -422,7 +422,7 @@ def compute_and_store_levels(cfg: dict) -> dict:
             "iv": 0.0,
         },
         "ERZ_OTM_CE": {
-            "security_id": str((strikes.get(erz_pe_strike) or {}).get("ce_sec_id") or ""),
+            "security_id": str((strikes.get(erz_pe_strike) or {}).get("ce_sec_id") or (strikes.get(erz_pe_strike) or {}).get("ce_id") or ""),
             "segment": "NSE_FNO",
             "strike": erz_pe_strike,
             "type": "CE",
