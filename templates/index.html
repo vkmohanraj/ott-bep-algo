@@ -109,11 +109,17 @@
         <div class="label">INTRADAY 3-MIN STRIKE &amp; LEVEL CHART</div>
         <strong id="chartTitle">Loading Chart...</strong>
       </div>
-      <div class="tabs">
-        <button id="tab_ERZ_PE" class="active" onclick="selectLeg('ERZ_PE')">ERZ PE</button>
-        <button id="tab_ERZ_CE" onclick="selectLeg('ERZ_CE')">ERZ CE</button>
-        <button id="tab_ATM_PE" onclick="selectLeg('ATM_PE')">ATM PE</button>
-        <button id="tab_ATM_CE" onclick="selectLeg('ATM_CE')">ATM CE</button>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--text);background:#1e293b;border:1px solid var(--border);padding:6px 10px;border-radius:6px;cursor:pointer;user-select:none;">
+          <input type="checkbox" id="chartAutoFitChk" checked onchange="toggleChartAutoFit(this.checked)" style="width:15px;height:15px;accent-color:var(--blue);cursor:pointer;">
+          <span>Auto Fit</span>
+        </label>
+        <div class="tabs">
+          <button id="tab_ERZ_PE" class="active" onclick="selectLeg('ERZ_PE')">ERZ PE</button>
+          <button id="tab_ERZ_CE" onclick="selectLeg('ERZ_CE')">ERZ CE</button>
+          <button id="tab_ATM_PE" onclick="selectLeg('ATM_PE')">ATM PE</button>
+          <button id="tab_ATM_CE" onclick="selectLeg('ATM_CE')">ATM CE</button>
+        </div>
       </div>
     </div>
     <div id="chartContainer"></div>
@@ -419,25 +425,60 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
     }
 
     let chartCtrl = null;
+    const savedRanges = {};
+    function isAutoFitEnabled() {
+      const el = document.getElementById('chartAutoFitChk');
+      return el ? el.checked : true;
+    }
+    function applyAutoFitNow() {
+      chart.priceScale('right').applyOptions({ autoScale: true });
+      chart.timeScale().fitContent();
+      chart.timeScale().scrollToRealTime();
+    }
+    function toggleChartAutoFit(enabled) {
+      try { localStorage.setItem('ott_chart_autofit', enabled ? 'true' : 'false'); } catch (e) {}
+      if (enabled) {
+        applyAutoFitNow();
+      }
+    }
+    (function initAutoFitPref() {
+      try {
+        const pref = localStorage.getItem('ott_chart_autofit');
+        const el = document.getElementById('chartAutoFitChk');
+        if (el && pref !== null) el.checked = (pref === 'true');
+      } catch (e) {}
+    })();
+
     async function loadChartHistory(leg) {
       try {
         if (chartCtrl) chartCtrl.abort();
         chartCtrl = new AbortController();
-        candleSeries.setData([]);
-        chart.priceScale('right').applyOptions({ autoScale: true });
+        const autoFit = isAutoFitEnabled();
+        if (autoFit) {
+          candleSeries.setData([]);
+          chart.priceScale('right').applyOptions({ autoScale: true });
+        }
         const res = await fetch(`/api/candles/${leg}`, { signal: chartCtrl.signal });
         const data = await res.json();
         if (data.bars && data.bars.length > 0) {
           candleSeries.setData(data.bars);
-          chart.priceScale('right').applyOptions({ autoScale: true });
-          chart.timeScale().fitContent();
-          chart.timeScale().scrollToRealTime();
+          if (autoFit) {
+            chart.priceScale('right').applyOptions({ autoScale: true });
+            chart.timeScale().fitContent();
+            chart.timeScale().scrollToRealTime();
+          } else if (savedRanges[leg]) {
+            chart.timeScale().setVisibleLogicalRange(savedRanges[leg]);
+          }
         }
         drawReferenceLines(latestSnapshot);
       } catch (err) {}
     }
 
     function selectLeg(leg) {
+      try {
+        const rng = chart.timeScale().getVisibleLogicalRange();
+        if (rng) savedRanges[selectedLeg] = rng;
+      } catch (e) {}
       selectedLeg = leg;
       document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
       const btn = document.getElementById(`tab_${leg}`);
