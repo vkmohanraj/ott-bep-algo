@@ -344,10 +344,10 @@ def compute_and_store_levels(cfg: dict) -> dict:
     wzr_ce_strike = atm_strike - wzr_off
     wzr_pe_strike = atm_strike + wzr_off
 
-    atm_ce_iv = round(max(0.0, synth_fut - atm_strike), 2)
-    atm_pe_iv = round(max(0.0, atm_strike - synth_fut), 2)
-    erz_ce_iv = round(max(0.0, synth_fut - erz_ce_strike), 2)
-    erz_pe_iv = round(max(0.0, erz_pe_strike - synth_fut), 2)
+    atm_ce_iv = float(round(max(0.0, synth_fut - atm_strike)))
+    atm_pe_iv = float(round(max(0.0, atm_strike - synth_fut)))
+    erz_ce_iv = float(round(max(0.0, synth_fut - erz_ce_strike)))
+    erz_pe_iv = float(round(max(0.0, erz_pe_strike - synth_fut)))
     prev_erz_ce_iv, prev_erz_pe_iv = erz_ce_iv, erz_pe_iv
     today_erz_ce_iv, today_erz_pe_iv = erz_ce_iv, erz_pe_iv
     erz_total_range = float(round(erz_off * 2))
@@ -367,15 +367,49 @@ def compute_and_store_levels(cfg: dict) -> dict:
     tz_mid = float(round((tz_high + tz_low) / 2.0, 2))
     opt_r1 = float(round(atm_strike + round(ce_ohlc["low"])))
     opt_s1 = float(round(atm_strike - round(pe_ohlc["low"])))
-    wzr_ce_iv = round(max(0.0, synth_fut - wzr_ce_strike), 2)
-    wzr_pe_iv = round(max(0.0, wzr_pe_strike - synth_fut), 2)
+    wzr_ce_iv = float(round(max(0.0, synth_fut - wzr_ce_strike)))
+    wzr_pe_iv = float(round(max(0.0, wzr_pe_strike - synth_fut)))
+
+    ce_cands, pe_cands = [], []
+    for k, legs in oc_map.items():
+        st = int(round(float(k)))
+        if abs(st - atm_strike) > 150:
+            continue
+        ce_l, pe_l = legs.get("ce") or {}, legs.get("pe") or {}
+        if pre_open:
+            c_vol = int(ce_l.get("previous_volume") or ce_l.get("volume") or 0)
+            p_vol = int(pe_l.get("previous_volume") or pe_l.get("volume") or 0)
+            c_px = float(ce_l.get("last_price") or ce_l.get("previous_close_price") or 0.0)
+            p_px = float(pe_l.get("last_price") or pe_l.get("previous_close_price") or 0.0)
+        else:
+            c_vol = int(ce_l.get("volume") or ce_l.get("previous_volume") or 0)
+            p_vol = int(pe_l.get("volume") or pe_l.get("previous_volume") or 0)
+            c_px = float(ce_l.get("previous_close_price") or ce_l.get("last_price") or 0.0)
+            p_px = float(pe_l.get("previous_close_price") or pe_l.get("last_price") or 0.0)
+        if st in strikes:
+            if strikes[st]["ce_prev"] > 0:
+                c_px = float(strikes[st]["ce_prev"])
+            if strikes[st]["pe_prev"] > 0:
+                p_px = float(strikes[st]["pe_prev"])
+        if c_px > 0:
+            ce_cands.append((c_vol, -abs(st - atm_strike), st, float(round(st + c_px))))
+        if p_px > 0:
+            pe_cands.append((p_vol, -abs(st - atm_strike), st, float(round(st - p_px))))
+    ce_cands.sort(reverse=True)
+    pe_cands.sort(reverse=True)
+    res_sorted = sorted(ce_cands[:3], key=lambda x: x[3])
+    sup_sorted = sorted(pe_cands[:3], key=lambda x: x[3], reverse=True)
+    active_levels = {
+        "res": [{"label": f"AC R{i+1}", "strike": x[2], "level": x[3], "vol": x[0]} for i, x in enumerate(res_sorted)],
+        "sup": [{"label": f"AC S{i+1}", "strike": x[2], "level": x[3], "vol": x[0]} for i, x in enumerate(sup_sorted)],
+    }
 
     instruments = {
-        "NIFTY_SPOT": {"security_id": "13", "segment": "IDX_I", "label": "NIFTY 50", "cpr": spot_cpr},
-        "ATM_CE": {"security_id": atm_info["ce_id"], "segment": "NSE_FNO", "strike": atm_strike, "type": "CE", "iv": atm_ce_iv, "prev_high": ce_ohlc["high"], "prev_low": ce_ohlc["low"], "prev_close": ce_ohlc["close"]},
-        "ATM_PE": {"security_id": atm_info["pe_id"], "segment": "NSE_FNO", "strike": atm_strike, "type": "PE", "iv": atm_pe_iv, "prev_high": pe_ohlc["high"], "prev_low": pe_ohlc["low"], "prev_close": pe_ohlc["close"]},
-        "ERZ_CE": {**{"security_id": strikes[erz_ce_strike]["ce_id"], "segment": "NSE_FNO", "strike": erz_ce_strike, "type": "CE", "iv": erz_ce_iv}, **{f"prev_{k}": v for k, v in fetch_prev_ohlc(headers, strikes[erz_ce_strike]["ce_id"]).items() if k in ("high", "low")}},
-        "ERZ_PE": {**{"security_id": strikes[erz_pe_strike]["pe_id"], "segment": "NSE_FNO", "strike": erz_pe_strike, "type": "PE", "iv": erz_pe_iv}, **{f"prev_{k}": v for k, v in fetch_prev_ohlc(headers, strikes[erz_pe_strike]["pe_id"]).items() if k in ("high", "low")}},
+        "NIFTY_SPOT": {"security_id": "13", "segment": "IDX_I", "label": "NIFTY 50", "cpr": spot_cpr, "active_levels": active_levels},
+        "ATM_CE": {"security_id": atm_info["ce_id"], "segment": "NSE_FNO", "strike": atm_strike, "type": "CE", "iv": atm_ce_iv, "prev_high": float(round(ce_ohlc["high"])), "prev_low": float(round(ce_ohlc["low"])), "prev_close": ce_ohlc["close"]},
+        "ATM_PE": {"security_id": atm_info["pe_id"], "segment": "NSE_FNO", "strike": atm_strike, "type": "PE", "iv": atm_pe_iv, "prev_high": float(round(pe_ohlc["high"])), "prev_low": float(round(pe_ohlc["low"])), "prev_close": pe_ohlc["close"]},
+        "ERZ_CE": {**{"security_id": strikes[erz_ce_strike]["ce_id"], "segment": "NSE_FNO", "strike": erz_ce_strike, "type": "CE", "iv": erz_ce_iv}, **{f"prev_{k}": float(round(v)) for k, v in fetch_prev_ohlc(headers, strikes[erz_ce_strike]["ce_id"]).items() if k in ("high", "low")}},
+        "ERZ_PE": {**{"security_id": strikes[erz_pe_strike]["pe_id"], "segment": "NSE_FNO", "strike": erz_pe_strike, "type": "PE", "iv": erz_pe_iv}, **{f"prev_{k}": float(round(v)) for k, v in fetch_prev_ohlc(headers, strikes[erz_pe_strike]["pe_id"]).items() if k in ("high", "low")}},
         "WZR_CE": {"security_id": strikes[wzr_ce_strike]["ce_id"], "segment": "NSE_FNO", "strike": wzr_ce_strike, "type": "CE", "iv": wzr_ce_iv},
         "WZR_PE": {"security_id": strikes[wzr_pe_strike]["pe_id"], "segment": "NSE_FNO", "strike": wzr_pe_strike, "type": "PE", "iv": wzr_pe_iv},
     }
@@ -387,8 +421,8 @@ def compute_and_store_levels(cfg: dict) -> dict:
         "strike_gap": atm_info["gap"],
         "synthetic_future": synth_fut,
         "bep_points": bep_points,
-        "bep_upper": round(atm_strike + bep_points, 2),
-        "bep_lower": round(atm_strike - bep_points, 2),
+        "bep_upper": float(round(atm_strike + bep_points)),
+        "bep_lower": float(round(atm_strike - bep_points)),
         "straddle_mid": straddle_mid,
         "straddle_sum": straddle_sum,
         "prev_day_mid": prev_day_mid,

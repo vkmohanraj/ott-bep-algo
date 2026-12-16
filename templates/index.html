@@ -219,6 +219,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       upColor: '#10b981', downColor: '#ef4444',
       borderUpColor: '#10b981', borderDownColor: '#ef4444',
       wickUpColor: '#10b981', wickDownColor: '#ef4444',
+      priceFormat: { type: 'price', precision: 0, minMove: 1 },
     });
     let niftyPriceLines = [];
 
@@ -235,6 +236,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       upColor: '#10b981', downColor: '#ef4444',
       borderUpColor: '#10b981', borderDownColor: '#ef4444',
       wickUpColor: '#10b981', wickDownColor: '#ef4444',
+      priceFormat: { type: 'price', precision: 0, minMove: 1 },
     });
 
     let _lastZoneKey = "";
@@ -311,7 +313,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       const addNiftyLine = (price, title, color, style = LightweightCharts.LineStyle.Solid) => {
         if (!price || Number(price) <= 0) return;
         niftyPriceLines.push(niftyCandleSeries.createPriceLine({
-          price: Number(price),
+          price: Math.round(Number(price)),
           color,
           lineWidth: 2,
           lineStyle: style,
@@ -330,6 +332,15 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
         addNiftyLine(zHi, 'TZ+', '#fb923c', LightweightCharts.LineStyle.Dashed);
         addNiftyLine(zLo, 'TZ-', '#fb923c', LightweightCharts.LineStyle.Dashed);
         addNiftyLine(L.atm_strike, 'ATM', '#3b82f6', LightweightCharts.LineStyle.Solid);
+        const act = (L.instruments && L.instruments.NIFTY_SPOT && L.instruments.NIFTY_SPOT.active_levels) || {};
+        (act.res || []).slice(0, 3).forEach((item, idx) => {
+          const stStyle = idx === 0 ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Dotted;
+          addNiftyLine(item.level, item.label || `AC R${idx + 1}`, '#14b8a6', stStyle);
+        });
+        (act.sup || []).slice(0, 3).forEach((item, idx) => {
+          const stStyle = idx === 0 ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Dotted;
+          addNiftyLine(item.level, item.label || `AC S${idx + 1}`, '#fb7185', stStyle);
+        });
       }
       if (mode === 'pivots' || mode === 'both') {
         const cpr = (L.instruments && L.instruments.NIFTY_SPOT && L.instruments.NIFTY_SPOT.cpr) || {};
@@ -362,7 +373,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       const addLevelLine = (price, title, color, style = LightweightCharts.LineStyle.Solid) => {
         if (!price || Number(price) <= 0) return;
         priceLines.push(candleSeries.createPriceLine({
-          price: Number(price),
+          price: Math.round(Number(price)),
           color,
           lineWidth: 2,
           lineStyle: style,
@@ -372,7 +383,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       };
 
       if (selectedLeg === 'ATM_PE') {
-        document.getElementById('chartTitle').textContent = `${L.atm_strike} PE (Order) — Mid: ₹${L.straddle_mid} | Sum: ₹${L.straddle_sum}`;
+        document.getElementById('chartTitle').textContent = `${L.atm_strike} PE (Order) — Mid: ₹${Math.round(Number(L.straddle_mid || 0))} | Sum: ₹${Math.round(Number(L.straddle_sum || 0))}`;
         addLevelLine(L.straddle_mid, 'Mid', '#3b82f6', LightweightCharts.LineStyle.Solid);
         addLevelLine(L.bep_points, 'BEP', '#f59e0b', LightweightCharts.LineStyle.Solid);
         addLevelLine(L.straddle_sum, 'SS', '#a855f7', LightweightCharts.LineStyle.Dotted);
@@ -380,7 +391,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
         if (peMeta && peMeta.prev_high) addLevelLine(peMeta.prev_high, 'PH', '#ef4444', LightweightCharts.LineStyle.Dashed);
         if (peMeta && peMeta.prev_low) addLevelLine(peMeta.prev_low, 'PL', '#10b981', LightweightCharts.LineStyle.Dashed);
       } else if (selectedLeg === 'ATM_CE') {
-        document.getElementById('chartTitle').textContent = `${L.atm_strike} CE (Order) — Mid: ₹${L.straddle_mid} | Sum: ₹${L.straddle_sum}`;
+        document.getElementById('chartTitle').textContent = `${L.atm_strike} CE (Order) — Mid: ₹${Math.round(Number(L.straddle_mid || 0))} | Sum: ₹${Math.round(Number(L.straddle_sum || 0))}`;
         addLevelLine(L.straddle_mid, 'Mid', '#3b82f6', LightweightCharts.LineStyle.Solid);
         addLevelLine(L.bep_points, 'BEP', '#f59e0b', LightweightCharts.LineStyle.Solid);
         addLevelLine(L.straddle_sum, 'SS', '#a855f7', LightweightCharts.LineStyle.Dotted);
@@ -388,18 +399,16 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
         if (ceMeta && ceMeta.prev_high) addLevelLine(ceMeta.prev_high, 'PH', '#ef4444', LightweightCharts.LineStyle.Dashed);
         if (ceMeta && ceMeta.prev_low) addLevelLine(ceMeta.prev_low, 'PL', '#10b981', LightweightCharts.LineStyle.Dashed);
       } else if (selectedLeg === 'ERZ_PE') {
-        document.getElementById('chartTitle').textContent = `${L.erz_pe_strike} PE (ERZ Trigger) — IV: ₹${L.erz_pe_iv}`;
-        addLevelLine(L.prev_erz_pe_iv, 'Y-IV', '#f59e0b', LightweightCharts.LineStyle.Dashed);
-        addLevelLine(L.today_erz_pe_iv, 'T-IV', '#10b981', LightweightCharts.LineStyle.Solid);
+        document.getElementById('chartTitle').textContent = `${L.erz_pe_strike} PE (ERZ Trigger) — IV: ₹${Math.round(Number(L.erz_pe_iv || 0))}`;
+        addLevelLine(L.prev_erz_pe_iv || L.erz_pe_iv, 'IV', '#10b981', LightweightCharts.LineStyle.Solid);
         const totR = L.erz_total_range || Math.abs(L.erz_pe_strike - L.erz_ce_strike);
         if (totR) addLevelLine(totR, 'TR', '#ef4444', LightweightCharts.LineStyle.Dotted);
         const erzMeta = L.instruments && L.instruments.ERZ_PE;
         if (erzMeta && erzMeta.prev_high) addLevelLine(erzMeta.prev_high, 'PH', '#a855f7', LightweightCharts.LineStyle.Dashed);
         if (erzMeta && erzMeta.prev_low) addLevelLine(erzMeta.prev_low, 'PL', '#3b82f6', LightweightCharts.LineStyle.Dashed);
       } else if (selectedLeg === 'ERZ_CE') {
-        document.getElementById('chartTitle').textContent = `${L.erz_ce_strike} CE (ERZ Trigger) — IV: ₹${L.erz_ce_iv}`;
-        addLevelLine(L.prev_erz_ce_iv, 'Y-IV', '#f59e0b', LightweightCharts.LineStyle.Dashed);
-        addLevelLine(L.today_erz_ce_iv, 'T-IV', '#10b981', LightweightCharts.LineStyle.Solid);
+        document.getElementById('chartTitle').textContent = `${L.erz_ce_strike} CE (ERZ Trigger) — IV: ₹${Math.round(Number(L.erz_ce_iv || 0))}`;
+        addLevelLine(L.prev_erz_ce_iv || L.erz_ce_iv, 'IV', '#10b981', LightweightCharts.LineStyle.Solid);
         const totR = L.erz_total_range || Math.abs(L.erz_pe_strike - L.erz_ce_strike);
         if (totR) addLevelLine(totR, 'TR', '#ef4444', LightweightCharts.LineStyle.Dotted);
         const erzMeta = L.instruments && L.instruments.ERZ_CE;
@@ -505,7 +514,8 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       const L = d.levels, P = d.prices;
 
       try {
-        if (firstLoad) drawReferenceLines(d);
+        const _lvlKey = `${L.expiry}|${L.atm_strike}|${JSON.stringify((L.instruments && L.instruments.NIFTY_SPOT && L.instruments.NIFTY_SPOT.active_levels) || {})}`;
+        if (firstLoad || window._lastLvlKey !== _lvlKey) { window._lastLvlKey = _lvlKey; drawReferenceLines(d); }
         if (d.live_bars && d.live_bars.NIFTY_SPOT) {
           niftyCandleSeries.update(d.live_bars.NIFTY_SPOT);
           renderZones();
@@ -531,7 +541,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       document.getElementById('stateMeta').textContent = `CE State: ${d.ce_state} | PE State: ${d.pe_state}`;
 
       const pnlEl = document.getElementById('pnlVal');
-      pnlEl.textContent = `₹${d.net_pnl >= 0 ? '+' : ''}${d.net_pnl.toFixed(2)}`;
+      pnlEl.textContent = `₹${d.net_pnl >= 0 ? '+' : ''}${Math.round(Number(d.net_pnl || 0))}`;
       pnlEl.style.color = d.net_pnl >= 0 ? 'var(--green)' : 'var(--red)';
       document.getElementById('capMeta').textContent = `Virtual Capital: ₹${d.capital.toLocaleString('en-IN')}`;
 
