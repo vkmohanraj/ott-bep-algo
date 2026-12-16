@@ -51,6 +51,7 @@ class SignalEngine:
     def __init__(self, cfg: dict, levels: dict, trader, notifier=None):
         self.cfg = cfg
         self.levels = levels
+        self._ensure_erz_otm_instruments()
         self.trader = trader
         self.notifier = notifier
         self.prices = {k: 0.0 for k in levels["instruments"]}
@@ -115,7 +116,7 @@ class SignalEngine:
             self.levels["erz_ce_strike"] = new_atm - erz_off
             self.levels["erz_pe_strike"] = new_atm + erz_off
             self.sec_to_key = {v["security_id"]: k for k, v in inst.items()}
-            for k in ("ATM_CE", "ATM_PE", "ERZ_CE", "ERZ_PE"):
+            for k in ("ATM_CE", "ATM_PE", "ERZ_CE", "ERZ_PE", "ERZ_OTM_PE", "ERZ_OTM_CE"):
                 self.prices[k] = 0.0
                 self.cum_vols[k] = 0
                 self.cur_candles.pop(k, None)
@@ -635,6 +636,35 @@ class SignalEngine:
             if not ok_em:
                 return False, f"Rule11: {w_em}"
         return True, "OK"
+
+    def _ensure_erz_otm_instruments(self):
+        lv = getattr(self, "levels", None) or {}
+        insts = lv.setdefault("instruments", {})
+        sts = lv.get("strikes") or {}
+        ec_st = int(lv.get("erz_ce_strike") or 0)
+        ep_st = int(lv.get("erz_pe_strike") or 0)
+        if ec_st > 0 and "ERZ_OTM_PE" not in insts:
+            info = sts.get(ec_st) or sts.get(str(ec_st)) or {}
+            sid = str(info.get("pe_sec_id") or "")
+            if sid:
+                insts["ERZ_OTM_PE"] = {
+                    "security_id": sid, "segment": "NSE_FNO", "strike": ec_st, "type": "PE",
+                    "prev_close": round(float(info.get("pe_prev") or 0.0)),
+                    "prev_high": round(float(info.get("pe_prev_high") or 0.0)),
+                    "prev_low": round(float(info.get("pe_prev_low") or 0.0)),
+                    "iv": 0.0,
+                }
+        if ep_st > 0 and "ERZ_OTM_CE" not in insts:
+            info = sts.get(ep_st) or sts.get(str(ep_st)) or {}
+            sid = str(info.get("ce_sec_id") or "")
+            if sid:
+                insts["ERZ_OTM_CE"] = {
+                    "security_id": sid, "segment": "NSE_FNO", "strike": ep_st, "type": "CE",
+                    "prev_close": round(float(info.get("ce_prev") or 0.0)),
+                    "prev_high": round(float(info.get("ce_prev_high") or 0.0)),
+                    "prev_low": round(float(info.get("ce_prev_low") or 0.0)),
+                    "iv": 0.0,
+                }
 
     def _evaluate_erz_edge_only(self, spot: float, live_fut: float, atm_ce: float, atm_pe: float, erz_ce: float, erz_pe: float, open_trade):
         import sqlite3 as _sq

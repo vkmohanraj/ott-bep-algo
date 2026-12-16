@@ -410,7 +410,27 @@ def compute_and_store_levels(cfg: dict) -> dict:
         "ATM_PE": {"security_id": atm_info["pe_id"], "segment": "NSE_FNO", "strike": atm_strike, "type": "PE", "iv": atm_pe_iv, "prev_high": float(round(pe_ohlc["high"])), "prev_low": float(round(pe_ohlc["low"])), "prev_close": pe_ohlc["close"]},
         "ERZ_CE": {**{"security_id": strikes[erz_ce_strike]["ce_id"], "segment": "NSE_FNO", "strike": erz_ce_strike, "type": "CE", "iv": erz_ce_iv}, **{f"prev_{k}": float(round(v)) for k, v in fetch_prev_ohlc(headers, strikes[erz_ce_strike]["ce_id"]).items() if k in ("high", "low")}},
         "ERZ_PE": {**{"security_id": strikes[erz_pe_strike]["pe_id"], "segment": "NSE_FNO", "strike": erz_pe_strike, "type": "PE", "iv": erz_pe_iv}, **{f"prev_{k}": float(round(v)) for k, v in fetch_prev_ohlc(headers, strikes[erz_pe_strike]["pe_id"]).items() if k in ("high", "low")}},
-        "WZR_CE": {"security_id": strikes[wzr_ce_strike]["ce_id"], "segment": "NSE_FNO", "strike": wzr_ce_strike, "type": "CE", "iv": wzr_ce_iv},
+
+        "ERZ_OTM_PE": {
+            "security_id": str((strikes.get(erz_ce_strike) or {}).get("pe_sec_id") or ""),
+            "segment": "NSE_FNO",
+            "strike": erz_ce_strike,
+            "type": "PE",
+            "prev_close": round(float((strikes.get(erz_ce_strike) or {}).get("pe_prev") or 0.0)),
+            "prev_high": round(float((strikes.get(erz_ce_strike) or {}).get("pe_prev_high") or 0.0)),
+            "prev_low": round(float((strikes.get(erz_ce_strike) or {}).get("pe_prev_low") or 0.0)),
+            "iv": 0.0,
+        },
+        "ERZ_OTM_CE": {
+            "security_id": str((strikes.get(erz_pe_strike) or {}).get("ce_sec_id") or ""),
+            "segment": "NSE_FNO",
+            "strike": erz_pe_strike,
+            "type": "CE",
+            "prev_close": round(float((strikes.get(erz_pe_strike) or {}).get("ce_prev") or 0.0)),
+            "prev_high": round(float((strikes.get(erz_pe_strike) or {}).get("ce_prev_high") or 0.0)),
+            "prev_low": round(float((strikes.get(erz_pe_strike) or {}).get("ce_prev_low") or 0.0)),
+            "iv": 0.0,
+        },        "WZR_CE": {"security_id": strikes[wzr_ce_strike]["ce_id"], "segment": "NSE_FNO", "strike": wzr_ce_strike, "type": "CE", "iv": wzr_ce_iv},
         "WZR_PE": {"security_id": strikes[wzr_pe_strike]["pe_id"], "segment": "NSE_FNO", "strike": wzr_pe_strike, "type": "PE", "iv": wzr_pe_iv},
     }
 
