@@ -821,5 +821,19 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
     });
 
   </script>
+
+<script id="ERZ_OTM_PE_ACTIVE_SYNC">
+document.addEventListener('click', function(ev) {
+  const b = ev.target && ev.target.closest('button');
+  if (!b) return;
+  const oc = b.getAttribute('onclick') || '';
+  if (oc.includes('ERZ_PE') || oc.includes('ERZ_CE') || oc.includes('ATM_PE') || oc.includes('ATM_CE') || oc.includes('ERZ_OTM_')) {
+    ['btnErzOtmPe', 'btnErzOtmCe'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('active', el === b);
+    });
+  }
+});
+</script>
 </body>
 </html>
