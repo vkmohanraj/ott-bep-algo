@@ -727,7 +727,8 @@ class SignalEngine:
             ent = float(open_trade.get("entry_price") or 0.0)
             sl = float(open_trade.get("sl_price") or 0.0)
             if cur_ltp > 0 and ent > 0:
-                if tot_rng > 0 and cur_ltp >= (tot_rng + 15.0):
+                dyn_tgt = round(max(tot_rng + 15.0, ent + 80.0), 2) if tot_rng > 0 else round(ent + 80.0, 2)
+                if cur_ltp >= dyn_tgt:
                     self.trader.close_trade(open_trade["id"], cur_ltp, "TOTAL_RANGE_TARGET")
                     return
                 gain = round(cur_ltp - ent, 2)
@@ -740,7 +741,7 @@ class SignalEngine:
                     new_sl = max(new_sl, round(ent + 20.0, 2))
                 if gain >= 40.0:
                     new_sl = max(new_sl, round(max(ent + 32.0, cur_ltp - 10.0), 2))
-                if tot_rng > 0 and cur_ltp >= (tot_rng - 5.0):
+                if cur_ltp >= (dyn_tgt - 20.0):
                     new_sl = max(new_sl, round(cur_ltp - 5.0, 2))
                 if new_sl > sl:
                     open_trade["sl_price"] = new_sl
@@ -853,7 +854,7 @@ class SignalEngine:
         ms = str(self.levels.get("market_sentiment") or "")
         tot_rng = float(self.levels.get("erz_total_range") or 0.0)
         custom_sl = round(max(1.0, ltp - 28.0), 2)
-        run_tgt = round(max(ltp + 100.0, (tot_rng + 15.0) if tot_rng > 0 else ltp + 100.0), 2)
+        run_tgt = round(max(ltp + 100.0, (max(tot_rng + 15.0, ltp + 80.0)) if tot_rng > 0 else ltp + 100.0), 2)
         self.trader.log_event("SIGNAL", f"{side}! {reason} ({t_val:.1f} > {edge_lvl:.1f}) | Exec {strike} @ {ltp:.1f} | Spot {spot:.2f}")
         trade = self.trader.open_trade(
             side, opt_type, strike, sec_id, ltp, custom_sl=custom_sl,
