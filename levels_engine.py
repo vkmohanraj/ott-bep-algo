@@ -434,6 +434,19 @@ def compute_and_store_levels(cfg: dict) -> dict:
         "WZR_PE": {"security_id": strikes[wzr_pe_strike]["pe_id"], "segment": "NSE_FNO", "strike": wzr_pe_strike, "type": "PE", "iv": wzr_pe_iv},
     }
 
+    # --- AUTO-FETCH ERZ OTM PREV OHLC ---
+    for _ok in ("ERZ_OTM_PE", "ERZ_OTM_CE"):
+        _oi = instruments.get(_ok)
+        if isinstance(_oi, dict) and str(_oi.get("security_id") or "").strip().isdigit():
+            if float(_oi.get("prev_high") or 0) <= 0 or float(_oi.get("prev_low") or 0) <= 0:
+                try:
+                    _oh = fetch_prev_ohlc(headers, str(_oi["security_id"]).strip())
+                    _oi["prev_high"] = float(round(_oh["high"], 2))
+                    _oi["prev_low"] = float(round(_oh["low"], 2))
+                    _oi["prev_close"] = float(round(_oh["close"], 2))
+                except Exception:
+                    pass
+
     result = {
         "trade_date": today_str,
         "expiry": nearest_expiry,
