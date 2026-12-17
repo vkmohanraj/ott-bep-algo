@@ -760,7 +760,8 @@ class SignalEngine:
 
         # Hard 1-Trade daily cap
         today_trades = self.trader.get_today_trades()
-        if len(today_trades) >= 5:
+        max_auto = int(self.cfg.get("erz_edge_max_trades", 10))
+        if len(today_trades) >= max_auto:
             self.active_signal = "DONE FOR DAY"
             self.trader.on_tick(self.prices)
             return
