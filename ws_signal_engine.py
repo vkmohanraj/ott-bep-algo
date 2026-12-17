@@ -760,7 +760,7 @@ class SignalEngine:
 
         # Hard 1-Trade daily cap
         today_trades = self.trader.get_today_trades()
-        if len(today_trades) >= 1:
+        if len(today_trades) >= 5:
             self.active_signal = "DONE FOR DAY"
             self.trader.on_tick(self.prices)
             return
