@@ -889,8 +889,136 @@ class SignalEngine:
             import threading as _th
         _th.Thread(target=self.notifier.alert_signal, args=(side, strike, opt_type, ltp, sl_p, tgt_p, qty, strike, t_val, edge_lvl, spot, bool(trade)), daemon=True).start()
 
+
+    # ---------------- Isolated Manual Paper Trade Controls ----------------
+    _MANUAL_ALLOWED_LEGS = ("ERZ_PE", "ERZ_CE", "ATM_PE", "ATM_CE", "ERZ_OTM_PE", "ERZ_OTM_CE")
+
+    def _get_manual_total_range(self, fallback_tr: float = 0.0) -> float:
+        tot_rng = float(self.levels.get("erz_total_range") or 0.0)
+        if tot_rng <= 0:
+            ec_s = float(self.levels.get("erz_ce_strike") or 0.0)
+            ep_s = float(self.levels.get("erz_pe_strike") or 0.0)
+            if ec_s > 0 and ep_s > 0:
+                tot_rng = abs(ep_s - ec_s)
+        if tot_rng <= 0 and fallback_tr > 0:
+            tot_rng = float(fallback_tr)
+        return tot_rng
+
+    def _get_manual_live_ltp(self, trade: dict) -> float:
+        if not trade:
+            return 0.0
+        leg_key = str(trade.get("leg_key") or "")
+        sec_id = str(trade.get("security_id") or "")
+        insts = self.levels.get("instruments") or {}
+        if leg_key and str((insts.get(leg_key) or {}).get("security_id") or "") == sec_id:
+            p = float(self.prices.get(leg_key) or 0.0)
+            if p > 0:
+                return p
+        if sec_id:
+            for k, v in list(insts.items()):
+                if str((v or {}).get("security_id") or "") == sec_id:
+                    p = float(self.prices.get(k) or 0.0)
+                    if p > 0:
+                        return p
+        return float(self.prices.get(leg_key) or 0.0)
+
+    def manual_enter(self, leg_key: str) -> dict:
+        leg_key = str(leg_key or "").strip().upper()
+        if leg_key not in self._MANUAL_ALLOWED_LEGS:
+            return {"ok": False, "msg": f"Invalid leg: {leg_key}"}
+        if self.trader.get_open_manual_trade():
+            return {"ok": False, "msg": "Close the open manual trade first"}
+        inst = (self.levels.get("instruments") or {}).get(leg_key) or {}
+        strike = int(inst.get("strike") or 0)
+        sec_id = str(inst.get("security_id") or "").strip()
+        opt_type = str(inst.get("type") or ("PE" if leg_key.endswith("_PE") else "CE")).upper()
+        if strike <= 0 or not sec_id:
+            return {"ok": False, "msg": f"{leg_key} contract not hydrated yet"}
+        ltp = float(self.prices.get(leg_key) or 0.0)
+        if ltp <= 0:
+            return {"ok": False, "msg": f"No live LTP for {strike} {opt_type} yet"}
+        tot_rng = self._get_manual_total_range()
+        spot = float(self.prices.get("NIFTY_SPOT") or 0.0)
+        trade = self.trader.open_manual_trade(leg_key, opt_type, strike, sec_id, ltp, tot_rng=tot_rng, entry_spot=spot)
+        if not trade:
+            return {"ok": False, "msg": "Manual trade could not be opened (one already open)"}
+        return {"ok": True, "msg": f"Manual BUY {strike} {opt_type} @ ₹{trade['entry_price']:.2f}", "trade": trade}
+
+    def manual_exit(self, trade_id=None) -> dict:
+        trade = self.trader.get_open_manual_trade()
+        if not trade:
+            return {"ok": False, "msg": "No open manual trade"}
+        if trade_id is not None:
+            try:
+                if int(trade_id) != int(trade["id"]):
+                    return {"ok": False, "msg": "Manual trade already changed/closed"}
+            except Exception:
+                return {"ok": False, "msg": "Invalid trade_id"}
+        cur_ltp = self._get_manual_live_ltp(trade)
+        exit_p = cur_ltp if cur_ltp > 0 else float(trade["entry_price"])
+        closed = self.trader.close_manual_trade(trade["id"], exit_p, "MANUAL_EXIT")
+        if not closed:
+            return {"ok": False, "msg": "Manual trade already closed"}
+        return {"ok": True, "msg": f"Exited {closed['strike']} {closed['option_type']} @ ₹{closed['exit_price']:.2f} (₹{closed['pnl']:+.2f})", "trade": closed}
+
+    def _manage_manual_trades(self):
+        t = self.trader.get_open_manual_trade()
+        if not t:
+            return
+        cur_ltp = self._get_manual_live_ltp(t)
+        ent = float(t.get("entry_price") or 0.0)
+        sl = float(t.get("sl_price") or 0.0)
+        if cur_ltp <= 0 or ent <= 0:
+            return
+
+        sq_hm = str(self.cfg.get("squareoff_time", "15:15"))
+        now_hm = datetime.now(IST).strftime("%H:%M")
+        entry_hm = str(t.get("entry_time") or "")[:5]
+        # Auto square-off at 15:15 IST only for trades entered before squareoff_time
+        # (so after-hours test trades remain open until manual exit / SL / TGT)
+        if entry_hm and entry_hm < sq_hm and now_hm >= sq_hm:
+            self.trader.close_manual_trade(t["id"], cur_ltp, "EOD_SQUAREOFF")
+            return
+
+        tot_rng = self._get_manual_total_range(fallback_tr=float(t.get("entry_tr") or 0.0))
+        dyn_tgt = round(max(tot_rng + 15.0, ent + 80.0), 2) if tot_rng > 0 else round(ent + 80.0, 2)
+        if cur_ltp >= dyn_tgt:
+            self.trader.close_manual_trade(t["id"], cur_ltp, "TOTAL_RANGE_TARGET")
+            return
+
+        gain = round(cur_ltp - ent, 2)
+        new_sl = sl
+        be_flag = int(t.get("breakeven_moved") or 0)
+        if gain >= 15.0:
+            new_sl = max(new_sl, round(ent + 2.0, 2))
+            be_flag = 1
+        if gain >= 25.0:
+            new_sl = max(new_sl, round(ent + 20.0, 2))
+        if gain >= 40.0:
+            new_sl = max(new_sl, round(max(ent + 32.0, cur_ltp - 10.0), 2))
+        if cur_ltp >= (dyn_tgt - 20.0):
+            new_sl = max(new_sl, round(cur_ltp - 5.0, 2))
+
+        cur_mfe = float(t.get("mfe_pts") or 0.0)
+        cur_mae = float(t.get("mae_pts") or 0.0)
+        new_mfe = max(cur_mfe, round(max(0.0, cur_ltp - ent), 2))
+        new_mae = max(cur_mae, round(max(0.0, ent - cur_ltp), 2))
+        sl_raised = new_sl > sl
+        if sl_raised or new_mfe > cur_mfe or new_mae > cur_mae:
+            self.trader.update_manual_trade_risk(
+                t["id"], new_sl, be_flag, new_mfe, new_mae,
+                sl_raised=sl_raised, ltp=cur_ltp, gain_pts=gain,
+            )
+
+        if cur_ltp <= new_sl:
+            self.trader.close_manual_trade(t["id"], cur_ltp, "SL_HIT")
+
     def evaluate_strategy(self):
         import threading
+        try:
+            self._manage_manual_trades()
+        except Exception as _me:
+            self.trader.log_event("WARN", f"Manual monitor error: {_me}")
         spot = self.prices.get("NIFTY_SPOT", 0.0)
         atm_ce, atm_pe = self.prices.get("ATM_CE", 0.0), self.prices.get("ATM_PE", 0.0)
         erz_ce, erz_pe = self.prices.get("ERZ_CE", 0.0), self.prices.get("ERZ_PE", 0.0)
@@ -1483,6 +1611,27 @@ class SignalEngine:
             if open_trade and t["id"] == open_trade["id"] and t["status"] == "OPEN":
                 t["pnl"] = unrealized_pnl
                 t["live_ltp"] = cur_ltp
+        manual_open = None
+        manual_trades = []
+        manual_realized = 0.0
+        manual_unrealized = 0.0
+        try:
+            manual_open = self.trader.get_open_manual_trade()
+            manual_trades = self.trader.get_today_manual_trades()
+            manual_realized = sum(float(t.get("pnl") or 0.0) for t in manual_trades if t.get("status") == "CLOSED")
+            if manual_open:
+                m_ltp = self._get_manual_live_ltp(manual_open)
+                if m_ltp <= 0:
+                    m_ltp = float(manual_open["entry_price"])
+                manual_unrealized = round((m_ltp - float(manual_open["entry_price"])) * int(manual_open["qty"]), 2)
+                manual_open["live_ltp"] = round(m_ltp, 2)
+                manual_open["pnl"] = manual_unrealized
+                for mt in manual_trades:
+                    if mt["id"] == manual_open["id"] and mt["status"] == "OPEN":
+                        mt["pnl"] = manual_unrealized
+                        mt["live_ltp"] = round(m_ltp, 2)
+        except Exception:
+            pass
         live_bars = {k: c.to_dict() for k, c in self.cur_candles.items()}
         return {
             "time": datetime.now(IST).strftime("%H:%M:%S"),
@@ -1500,5 +1649,10 @@ class SignalEngine:
             "unrealized_pnl": unrealized_pnl,
             "net_pnl": round(realized_pnl + unrealized_pnl, 2),
             "capital": round(float(self.cfg["initial_capital"]) + realized_pnl + unrealized_pnl, 2),
+            "manual_open": manual_open,
+            "manual_trades": manual_trades,
+            "manual_realized_pnl": round(manual_realized, 2),
+            "manual_unrealized_pnl": manual_unrealized,
+            "manual_net_pnl": round(manual_realized + manual_unrealized, 2),
             "logs": self.trader.get_recent_logs(25),
         }

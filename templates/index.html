@@ -39,6 +39,18 @@
     th, td { text-align: left; padding: 8px; border-bottom: 1px solid #1e293b; }
     th { color: var(--muted); font-weight: 600; }
     .logs { max-height: 190px; overflow-y: auto; font-family: monospace; font-size: 12px; line-height: 1.5; }
+    .manual-bar { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin-bottom: 10px; }
+    .manual-status { font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 7px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; }
+    .manual-actions { display: flex; gap: 8px; align-items: center; }
+    .btn-man-buy { flex: 1; background: rgba(16,185,129,.22); border-color: var(--green); color: #6ee7b7; padding: 10px 12px; font-size: 13px; font-weight: 700; border-radius: 8px; }
+    .btn-man-buy:hover:not(:disabled) { background: rgba(16,185,129,.34); }
+    .btn-man-buy.armed { background: rgba(245,158,11,.28); border-color: var(--amber); color: #fde68a; }
+    .btn-man-buy:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-man-exit { min-width: 96px; background: rgba(239,68,68,.24); border-color: var(--red); color: #fecaca; padding: 10px 14px; font-size: 13px; font-weight: 700; border-radius: 8px; }
+    .btn-man-exit:hover:not(:disabled) { background: rgba(239,68,68,.38); }
+    .btn-man-exit.full { flex: 1; background: #dc2626; border-color: #ef4444; color: #fff; }
+    .btn-man-exit:disabled { opacity: 0.35; cursor: not-allowed; background: #1e293b; border-color: var(--border); color: var(--muted); }
+    .manual-msg { font-size: 11px; margin-top: 6px; min-height: 14px; color: var(--muted); }
   </style>
 </head>
 <body>
@@ -124,6 +136,17 @@
         </div>
       </div>
     </div>
+    <div class="manual-bar" id="manualTradeBar">
+      <div class="manual-status" id="manualStatusRow" style="display:none;">
+        <span id="manualStatusText">--</span>
+        <span id="manualStatusPnl" style="font-weight:700;">--</span>
+      </div>
+      <div class="manual-actions">
+        <button id="btnManualBuy" class="btn-man-buy" onclick="onManualBuyClick()" disabled>BUY --</button>
+        <button id="btnManualExit" class="btn-man-exit" onclick="onManualExitClick()" disabled>EXIT</button>
+      </div>
+      <div class="manual-msg" id="manualMsg">Manual paper trades are isolated from the auto 1-trade engine.</div>
+    </div>
     <div id="chartContainer"></div>
   </div>
 
@@ -190,6 +213,21 @@
     </div>
   </div>
 
+  <div class="card" style="margin-bottom:14px;">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+      <div class="label" style="margin:0;">MANUAL PAPER TRADES (TODAY — ISOLATED)</div>
+      <div id="manualSummaryBadge" class="badge bg-blue">0 trades | ₹0.00</div>
+    </div>
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Leg</th><th>Contract</th><th>Qty</th><th>Entry</th><th>SL</th><th>Target</th><th>Exit</th><th>Status</th><th>P&amp;L</th></tr>
+        </thead>
+        <tbody id="manualTradesBody"></tbody>
+      </table>
+    </div>
+  </div>
+
   <div class="card">
     <div class="label" style="margin-bottom:6px;">LIVE ENGINE LOGS</div>
     <div class="logs" id="logsBox"></div>
@@ -201,6 +239,11 @@
     let selectedLeg = 'ERZ_PE';
     let latestSnapshot = null;
     let priceLines = [];
+    let manualPriceLines = [];
+    let _manualArmLeg = null;
+    let _manualArmTimer = null;
+    let _manualBusy = false;
+    let _lastManualLineKey = '';
 window._niftyChartMode = 'options_sr';
 fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.nifty_chart_levels) window._niftyChartMode = c.nifty_chart_levels;}).catch(()=>{});
 
@@ -409,8 +452,8 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
           titleEl.textContent = `${otmMeta.strike || ''} ${otmMeta.type || ''} (ERZ OTM) — PH: ₹${Math.round(otmMeta.prev_high || 0)} | PL: ₹${Math.round(otmMeta.prev_low || 0)}`;
         }
         if (otmMeta) {
-          if (otmMeta.prev_high) addLine(otmMeta.prev_high, '#a855f7', LightweightCharts.LineStyle.Dashed, 'PH');
-          if (otmMeta.prev_low) addLine(otmMeta.prev_low, '#3b82f6', LightweightCharts.LineStyle.Dashed, 'PL');
+          if (otmMeta.prev_high) addLevelLine(otmMeta.prev_high, 'PH', '#a855f7', LightweightCharts.LineStyle.Dashed);
+          if (otmMeta.prev_low) addLevelLine(otmMeta.prev_low, 'PL', '#3b82f6', LightweightCharts.LineStyle.Dashed);
         }
       } else if (selectedLeg === 'ERZ_PE') {
         document.getElementById('chartTitle').textContent = `${L.erz_pe_strike} PE (ERZ Trigger) — IV: ₹${Math.round(Number(L.erz_pe_iv || 0))}`;
@@ -428,6 +471,205 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
         const erzMeta = L.instruments && L.instruments.ERZ_CE;
         if (erzMeta && erzMeta.prev_high) addLevelLine(erzMeta.prev_high, 'PH', '#a855f7', LightweightCharts.LineStyle.Dashed);
         if (erzMeta && erzMeta.prev_low) addLevelLine(erzMeta.prev_low, 'PL', '#3b82f6', LightweightCharts.LineStyle.Dashed);
+      }
+      drawManualLines(d);
+    }
+
+    function _getLegMetaAndLtp(d, leg) {
+      if (!d || !d.levels) return { strike: 0, type: '', ltp: 0, secId: '' };
+      const inst = (d.levels.instruments && d.levels.instruments[leg]) || {};
+      const ltp = Number((d.prices && d.prices[leg]) || 0);
+      return {
+        strike: Number(inst.strike || 0),
+        type: String(inst.type || (leg.endsWith('_PE') ? 'PE' : 'CE')),
+        secId: String(inst.security_id || ''),
+        ltp
+      };
+    }
+
+    function _manualMatchesLeg(mo, d, leg) {
+      if (!mo) return false;
+      const meta = _getLegMetaAndLtp(d, leg);
+      if (mo.security_id && meta.secId && String(mo.security_id) === meta.secId) return true;
+      return String(mo.leg_key || '') === leg;
+    }
+
+    function drawManualLines(d, force = false) {
+      const mo = d && d.manual_open;
+      const show = mo && _manualMatchesLeg(mo, d, selectedLeg);
+      const key = show ? `${mo.id}|${selectedLeg}|${mo.entry_price}|${mo.sl_price}|${mo.target_price}` : `NONE|${selectedLeg}`;
+      if (!force && key === _lastManualLineKey) return;
+      _lastManualLineKey = key;
+      manualPriceLines.forEach(l => candleSeries.removePriceLine(l));
+      manualPriceLines = [];
+      if (!show) return;
+      const addManLine = (price, title, color, style) => {
+        const p = Number(price || 0);
+        if (!p || p <= 0) return;
+        manualPriceLines.push(candleSeries.createPriceLine({
+          price: p, color, lineWidth: 2, lineStyle: style, axisLabelVisible: true, title
+        }));
+      };
+      const slCol = Number(mo.sl_price) > Number(mo.entry_price) ? '#10b981' : '#f43f5e';
+      addManLine(mo.entry_price, 'M-EN', '#22d3ee', LightweightCharts.LineStyle.Dashed);
+      addManLine(mo.sl_price, 'M-SL', slCol, LightweightCharts.LineStyle.Solid);
+      addManLine(mo.target_price, 'M-TGT', '#facc15', LightweightCharts.LineStyle.Dotted);
+    }
+
+    function setManualMsg(text, isErr = false) {
+      const el = document.getElementById('manualMsg');
+      if (!el) return;
+      el.textContent = text;
+      el.style.color = isErr ? '#fca5a5' : 'var(--muted)';
+    }
+
+    function clearManualArm() {
+      _manualArmLeg = null;
+      if (_manualArmTimer) { clearTimeout(_manualArmTimer); _manualArmTimer = null; }
+      const buyBtn = document.getElementById('btnManualBuy');
+      if (buyBtn) buyBtn.classList.remove('armed');
+    }
+
+    function updateManualBar(d) {
+      const statusRow = document.getElementById('manualStatusRow');
+      const statusTxt = document.getElementById('manualStatusText');
+      const statusPnl = document.getElementById('manualStatusPnl');
+      const buyBtn = document.getElementById('btnManualBuy');
+      const exitBtn = document.getElementById('btnManualExit');
+      if (!buyBtn || !exitBtn) return;
+
+      const mo = d && d.manual_open;
+      if (mo) {
+        clearManualArm();
+        const ltp = Number(mo.live_ltp || mo.entry_price || 0);
+        const pnl = Number(mo.pnl || 0);
+        const beTag = Number(mo.breakeven_moved || 0) ? ' [LOCK]' : '';
+        statusRow.style.display = 'flex';
+        statusTxt.textContent = `MAN OPEN: ${mo.strike} ${mo.option_type} @ ₹${Number(mo.entry_price).toFixed(0)} | SL ₹${Number(mo.sl_price).toFixed(0)}${beTag} | TGT ₹${Number(mo.target_price).toFixed(0)}`;
+        statusPnl.textContent = `₹${pnl >= 0 ? '+' : ''}${pnl.toFixed(0)}`;
+        statusPnl.style.color = pnl >= 0 ? 'var(--green)' : 'var(--red)';
+        buyBtn.style.display = 'none';
+        exitBtn.classList.add('full');
+        exitBtn.disabled = _manualBusy;
+        exitBtn.textContent = `EXIT ${mo.strike} ${mo.option_type} @ ₹${ltp.toFixed(0)}`;
+      } else {
+        statusRow.style.display = 'none';
+        buyBtn.style.display = '';
+        exitBtn.classList.remove('full');
+        exitBtn.disabled = true;
+        exitBtn.textContent = 'EXIT';
+        const meta = _getLegMetaAndLtp(d, selectedLeg);
+        const hasLive = meta.strike > 0 && meta.secId && meta.ltp > 0;
+        if (_manualArmLeg === selectedLeg && hasLive) {
+          buyBtn.classList.add('armed');
+          buyBtn.disabled = _manualBusy;
+          buyBtn.textContent = `CONFIRM BUY ${meta.strike} ${meta.type} @ ₹${meta.ltp.toFixed(0)}?`;
+        } else {
+          buyBtn.classList.remove('armed');
+          buyBtn.disabled = _manualBusy || !hasLive;
+          buyBtn.textContent = meta.strike > 0
+            ? (meta.ltp > 0 ? `BUY ${meta.strike} ${meta.type} @ ₹${meta.ltp.toFixed(0)}` : `BUY ${meta.strike} ${meta.type} (NO LTP)`)
+            : 'BUY (LOADING...)';
+        }
+      }
+    }
+
+    function updateManualLedger(d) {
+      const tb = document.getElementById('manualTradesBody');
+      const sb = document.getElementById('manualSummaryBadge');
+      if (!tb) return;
+      const list = (d && d.manual_trades) || [];
+      const net = Number((d && d.manual_net_pnl) || 0);
+      if (sb) {
+        sb.textContent = `${list.length} trade${list.length === 1 ? '' : 's'} | ₹${net >= 0 ? '+' : ''}${net.toFixed(2)}`;
+        sb.className = 'badge ' + (list.length === 0 ? 'bg-blue' : (net >= 0 ? 'bg-green' : 'bg-red'));
+      }
+      tb.innerHTML = list.map(t => {
+        const ep = Number(t.entry_price || 0);
+        const sl = Number(t.sl_price || 0);
+        const tg = Number(t.target_price || 0);
+        const xp = t.exit_price ? Number(t.exit_price).toFixed(2) : (t.live_ltp ? Number(t.live_ltp).toFixed(2) + ' (LTP)' : '--');
+        const pnl = Number(t.pnl || 0);
+        const rsn = t.exit_reason ? ` (${t.exit_reason})` : '';
+        return `<tr>
+          <td>${t.entry_time || '--'}</td>
+          <td>${t.leg_key || '--'}</td>
+          <td>${t.strike} ${t.option_type}</td>
+          <td>${t.qty}</td>
+          <td>${ep.toFixed(2)}</td>
+          <td>${sl.toFixed(2)}</td>
+          <td>${tg.toFixed(2)}</td>
+          <td>${xp}</td>
+          <td>${t.status}${rsn}</td>
+          <td style="color:${pnl >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:700;">₹${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}</td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="10" style="color:var(--muted)">No manual paper trades yet today</td></tr>';
+    }
+
+    async function onManualBuyClick() {
+      if (_manualBusy || !latestSnapshot || latestSnapshot.manual_open) return;
+      const meta = _getLegMetaAndLtp(latestSnapshot, selectedLeg);
+      if (!meta.strike || !meta.secId || meta.ltp <= 0) {
+        setManualMsg('No live LTP available for this contract yet.', true);
+        return;
+      }
+      if (_manualArmLeg !== selectedLeg) {
+        clearManualArm();
+        _manualArmLeg = selectedLeg;
+        updateManualBar(latestSnapshot);
+        setManualMsg(`Tap again within 3s to BUY ${meta.strike} ${meta.type} @ ₹${meta.ltp.toFixed(2)} (SL -28 pt).`);
+        _manualArmTimer = setTimeout(() => {
+          clearManualArm();
+          updateManualBar(latestSnapshot);
+          setManualMsg('Manual paper trades are isolated from the auto 1-trade engine.');
+        }, 3000);
+        return;
+      }
+      clearManualArm();
+      _manualBusy = true;
+      updateManualBar(latestSnapshot);
+      try {
+        const res = await fetch('/api/manual/buy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ leg: selectedLeg })
+        });
+        const j = await res.json();
+        setManualMsg(j.msg || (j.ok ? 'Manual trade opened.' : 'Buy failed.'), !j.ok);
+        if (j.ok && j.trade) {
+          latestSnapshot.manual_open = Object.assign({}, j.trade, { live_ltp: j.trade.entry_price, pnl: 0 });
+          drawManualLines(latestSnapshot, true);
+        }
+      } catch (err) {
+        setManualMsg('Network error placing manual trade.', true);
+      } finally {
+        _manualBusy = false;
+        updateManualBar(latestSnapshot);
+      }
+    }
+
+    async function onManualExitClick() {
+      if (_manualBusy || !latestSnapshot || !latestSnapshot.manual_open) return;
+      const tid = latestSnapshot.manual_open.id;
+      _manualBusy = true;
+      updateManualBar(latestSnapshot);
+      try {
+        const res = await fetch('/api/manual/exit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trade_id: tid })
+        });
+        const j = await res.json();
+        setManualMsg(j.msg || (j.ok ? 'Manual trade closed.' : 'Exit failed.'), !j.ok);
+        if (j.ok) {
+          latestSnapshot.manual_open = null;
+          drawManualLines(latestSnapshot, true);
+        }
+      } catch (err) {
+        setManualMsg('Network error closing manual trade.', true);
+      } finally {
+        _manualBusy = false;
+        updateManualBar(latestSnapshot);
       }
     }
 
@@ -506,6 +748,9 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
       const btn = document.getElementById(`tab_${leg}`);
       if (btn) btn.classList.add('active');
+      clearManualArm();
+      updateManualBar(latestSnapshot);
+      drawManualLines(latestSnapshot, true);
       loadChartHistory(leg);
     }
 
@@ -635,6 +880,8 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
           <td style="color:${t.pnl >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:700;">₹${t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(2)}</td>
         </tr>
       `).join('') || '<tr><td colspan="13" style="color:var(--muted)">No paper trades yet today</td></tr>';
+
+      try { updateManualBar(d); updateManualLedger(d); drawManualLines(d); } catch (_me) { console.warn('Manual UI update skipped:', _me); }
 
       document.getElementById('logsBox').innerHTML = d.logs.map(l =>
         `<div>[${l.ts}] <strong>${l.level}</strong>: ${l.message}</div>`

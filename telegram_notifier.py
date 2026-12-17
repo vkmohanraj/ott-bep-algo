@@ -99,3 +99,65 @@ class TelegramNotifier:
             f"🕒 <i>{now_str} IST</i>"
         )
         self.send_async(msg)
+
+    def alert_manual_entry(
+        self,
+        strike: int,
+        option_type: str,
+        leg_key: str,
+        entry_price: float,
+        sl_price: float,
+        target_price: float,
+        qty: int,
+        spot: float,
+    ):
+        now_str = datetime.now(IST).strftime("%H:%M:%S")
+        icon = "🟢" if option_type == "CE" else "🔴"
+        msg = (
+            f"{icon} <b>[MANUAL] OTT BEP — PAPER BUY</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Tab / Leg:</b> {leg_key}\n"
+            f"<b>Contract:</b> NIFTY {strike} {option_type} (Qty: {qty})\n"
+            f"<b>Entry Price:</b> ₹{entry_price:.2f}\n"
+            f"<b>Stop-Loss:</b> ₹{sl_price:.2f} (-28 pt cap)\n"
+            f"<b>Target:</b> ₹{target_price:.2f} (max TR+15 / +80)\n"
+            f"<b>NIFTY Spot:</b> {spot:.2f}\n"
+            f"<i>Auto 1-trade engine unaffected</i>\n"
+            f"🕒 <i>{now_str} IST</i>"
+        )
+        self.send_async(msg)
+
+    def alert_manual_trail(self, strike: int, option_type: str, leg_key: str, new_sl: float, ltp: float, gain_pts: float):
+        now_str = datetime.now(IST).strftime("%H:%M:%S")
+        msg = (
+            f"🛡️ <b>[MANUAL] SL RATCHET LOCK</b>\n"
+            f"<b>Contract:</b> NIFTY {strike} {option_type} ({leg_key})\n"
+            f"<b>New SL:</b> ₹{new_sl:.2f} | <b>LTP:</b> ₹{ltp:.2f} ({gain_pts:+.1f} pts)\n"
+            f"🕒 <i>{now_str} IST</i>"
+        )
+        self.send_async(msg)
+
+    def alert_manual_exit(
+        self,
+        strike: int,
+        option_type: str,
+        leg_key: str,
+        entry: float,
+        exit_p: float,
+        qty: int,
+        reason: str,
+        pnl: float,
+    ):
+        now_str = datetime.now(IST).strftime("%H:%M:%S")
+        icon = "💰" if pnl >= 0 else "🛑"
+        msg = (
+            f"{icon} <b>[MANUAL] OTT BEP — PAPER EXIT</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Tab / Leg:</b> {leg_key}\n"
+            f"<b>Contract:</b> NIFTY {strike} {option_type} (Qty: {qty})\n"
+            f"<b>Entry → Exit:</b> ₹{entry:.2f} → ₹{exit_p:.2f}\n"
+            f"<b>Reason:</b> {reason}\n"
+            f"<b>Manual P&amp;L:</b> ₹{pnl:+.2f}\n"
+            f"🕒 <i>{now_str} IST</i>"
+        )
+        self.send_async(msg)

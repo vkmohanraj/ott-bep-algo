@@ -26,9 +26,13 @@ def create_app(cfg: dict, engine) -> FastAPI:
             oi = [dict(r) for r in c.execute("SELECT * FROM oi_snapshots WHERE trade_date = ? ORDER BY id ASC", (d,)).fetchall()]
         except Exception:
             oi = []
+        try:
+            mtr = [dict(r) for r in c.execute("SELECT * FROM manual_paper_trades WHERE trade_date = ? ORDER BY id ASC", (d,)).fetchall()]
+        except Exception:
+            mtr = []
         c.close()
         return JSONResponse(
-            content={"trade_date": d, "daily_levels": lv, "paper_trades": tr, "oi_snapshots": oi, "signal_logs": lg},
+            content={"trade_date": d, "daily_levels": lv, "paper_trades": tr, "manual_paper_trades": mtr, "oi_snapshots": oi, "signal_logs": lg},
             headers={"Content-Disposition": f'attachment; filename="ott_session_{d}.json"'},
         )
 
@@ -86,6 +90,26 @@ def create_app(cfg: dict, engine) -> FastAPI:
         engine.lower_bep_absorbed = False
         engine.trader.log_event("SYS", f"Levels recalculated | ATM {new_levels['atm_strike']} (Gap {new_levels['strike_gap']})")
         return JSONResponse({"ok": True, "atm": new_levels["atm_strike"]})
+
+    @app.post("/api/manual/buy")
+    async def manual_buy_api(request: Request):
+        try:
+            b = await request.json()
+        except Exception:
+            b = {}
+        leg = str((b or {}).get("leg") or "").strip().upper()
+        res = engine.manual_enter(leg)
+        return JSONResponse(res)
+
+    @app.post("/api/manual/exit")
+    async def manual_exit_api(request: Request):
+        try:
+            b = await request.json()
+        except Exception:
+            b = {}
+        tid = (b or {}).get("trade_id")
+        res = engine.manual_exit(tid)
+        return JSONResponse(res)
 
     @app.post("/api/squareoff")
     async def manual_squareoff():

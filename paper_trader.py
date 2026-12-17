@@ -1,4 +1,5 @@
 import sqlite3
+import threading
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -10,7 +11,9 @@ class PaperTrader:
         self.cfg = cfg
         self.db_path = cfg["db_path"]
         self.notifier = notifier
+        self._manual_lock = threading.RLock()
         self._ensure_telemetry_cols()
+        self._ensure_manual_table()
 
     def _ensure_telemetry_cols(self):
         conn = self._conn()
@@ -38,7 +41,7 @@ class PaperTrader:
         conn.close()
 
     def _conn(self):
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -213,3 +216,196 @@ class PaperTrader:
         self.log_event("EXIT", f"CLOSED {row['strike']} {row['option_type']} @ {exit_price:.2f} ({reason}) | PnL: ₹{pnl:+.2f}")
         if self.notifier:
             self.notifier.alert_exit(row["strike"], row["option_type"], row["entry_price"], exit_price, row["qty"], reason, pnl)
+
+    # ---------------- Isolated Manual Paper Trading ----------------
+    def _ensure_manual_table(self):
+        with self._manual_lock:
+            conn = self._conn()
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS manual_paper_trades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    trade_date TEXT,
+                    leg_key TEXT,
+                    signal_type TEXT,
+                    option_type TEXT,
+                    strike INTEGER,
+                    security_id TEXT,
+                    qty INTEGER,
+                    entry_time TEXT,
+                    entry_price REAL,
+                    sl_price REAL,
+                    target_price REAL,
+                    breakeven_moved INTEGER DEFAULT 0,
+                    status TEXT,
+                    exit_time TEXT,
+                    exit_price REAL,
+                    exit_reason TEXT,
+                    pnl REAL DEFAULT 0.0,
+                    entry_spot REAL DEFAULT 0.0,
+                    entry_tr REAL DEFAULT 0.0,
+                    mfe_pts REAL DEFAULT 0.0,
+                    mae_pts REAL DEFAULT 0.0
+                )"""
+            )
+            conn.commit()
+            conn.close()
+
+    def get_open_manual_trade(self):
+        today = datetime.now(IST).strftime("%Y-%m-%d")
+        with self._manual_lock:
+            conn = self._conn()
+            row = conn.execute(
+                "SELECT * FROM manual_paper_trades WHERE trade_date = ? AND status = 'OPEN' ORDER BY id DESC LIMIT 1",
+                (today,),
+            ).fetchone()
+            conn.close()
+            return dict(row) if row else None
+
+    def get_today_manual_trades(self):
+        today = datetime.now(IST).strftime("%Y-%m-%d")
+        with self._manual_lock:
+            conn = self._conn()
+            rows = conn.execute(
+                "SELECT * FROM manual_paper_trades WHERE trade_date = ? ORDER BY id DESC",
+                (today,),
+            ).fetchall()
+            conn.close()
+            return [dict(r) for r in rows]
+
+    def open_manual_trade(
+        self,
+        leg_key: str,
+        option_type: str,
+        strike: int,
+        security_id: str,
+        ltp: float,
+        tot_rng: float = 0.0,
+        entry_spot: float = 0.0,
+    ):
+        if ltp <= 0 or strike <= 0 or not security_id:
+            return None
+        qty = int(self.cfg.get("lot_size", 65)) * int(self.cfg.get("lots", 1))
+        sl_price = round(max(1.0, ltp - 28.0), 2)
+        target_price = round(max(tot_rng + 15.0, ltp + 80.0), 2) if tot_rng > 0 else round(ltp + 80.0, 2)
+        now = datetime.now(IST)
+        today = now.strftime("%Y-%m-%d")
+        now_str = now.strftime("%H:%M:%S")
+        signal_type = f"BUY {option_type}"
+
+        created = None
+        with self._manual_lock:
+            conn = self._conn()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    "SELECT id FROM manual_paper_trades WHERE trade_date = ? AND status = 'OPEN' LIMIT 1",
+                    (today,),
+                ).fetchone()
+                if existing:
+                    conn.rollback()
+                    return None
+                cur = conn.execute(
+                    """INSERT INTO manual_paper_trades (
+                        trade_date, leg_key, signal_type, option_type, strike, security_id, qty,
+                        entry_time, entry_price, sl_price, target_price, breakeven_moved, status,
+                        pnl, entry_spot, entry_tr, mfe_pts, mae_pts
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'OPEN', 0.0, ?, ?, 0.0, 0.0)""",
+                    (today, leg_key, signal_type, option_type, strike, str(security_id), qty, now_str, round(float(ltp), 2), sl_price, target_price, round(float(entry_spot), 2), round(float(tot_rng), 2)),
+                )
+                tid = cur.lastrowid
+                row = conn.execute("SELECT * FROM manual_paper_trades WHERE id = ?", (tid,)).fetchone()
+                conn.commit()
+                created = dict(row) if row else None
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+        if created:
+            self.log_event(
+                "MAN-BUY",
+                f"[MANUAL] BUY {strike} {option_type} ({leg_key}) @ {created['entry_price']:.2f} | SL {sl_price:.2f} | TGT {target_price:.2f} | Qty {qty}",
+            )
+            if self.notifier and hasattr(self.notifier, "alert_manual_entry"):
+                self.notifier.alert_manual_entry(
+                    strike, option_type, leg_key, created["entry_price"], sl_price, target_price, qty, entry_spot
+                )
+        return created
+
+    def update_manual_trade_risk(
+        self,
+        trade_id: int,
+        sl_price: float,
+        breakeven_moved: int,
+        mfe_pts: float,
+        mae_pts: float,
+        sl_raised: bool = False,
+        ltp: float = 0.0,
+        gain_pts: float = 0.0,
+    ):
+        row_info = None
+        with self._manual_lock:
+            conn = self._conn()
+            cur = conn.execute(
+                "UPDATE manual_paper_trades SET sl_price = ?, breakeven_moved = ?, mfe_pts = ?, mae_pts = ? WHERE id = ? AND status = 'OPEN'",
+                (round(float(sl_price), 2), int(breakeven_moved), round(float(mfe_pts), 2), round(float(mae_pts), 2), int(trade_id)),
+            )
+            if sl_raised and cur.rowcount == 1:
+                r = conn.execute("SELECT strike, option_type, leg_key FROM manual_paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
+                row_info = dict(r) if r else None
+            conn.commit()
+            conn.close()
+        if sl_raised and row_info:
+            self.log_event(
+                "MAN-TRAIL",
+                f"[MANUAL] Ratchet Lock: {row_info['strike']} {row_info['option_type']} ({row_info['leg_key']}) SL -> {sl_price:.2f} (LTP {ltp:.2f}, Gain {gain_pts:+.1f} pts)",
+            )
+            if self.notifier and hasattr(self.notifier, "alert_manual_trail"):
+                self.notifier.alert_manual_trail(
+                    row_info["strike"], row_info["option_type"], row_info["leg_key"], sl_price, ltp, gain_pts
+                )
+
+    def close_manual_trade(self, trade_id: int, exit_price: float, reason: str):
+        closed = None
+        with self._manual_lock:
+            conn = self._conn()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT * FROM manual_paper_trades WHERE id = ? AND status = 'OPEN'", (int(trade_id),)).fetchone()
+                if not row:
+                    conn.rollback()
+                    return None
+                ep = round(float(exit_price), 2)
+                pnl = round((ep - float(row["entry_price"])) * int(row["qty"]), 2)
+                now_str = datetime.now(IST).strftime("%H:%M:%S")
+                conn.execute(
+                    "UPDATE manual_paper_trades SET status = 'CLOSED', exit_time = ?, exit_price = ?, exit_reason = ?, pnl = ? WHERE id = ? AND status = 'OPEN'",
+                    (now_str, ep, reason, pnl, int(trade_id)),
+                )
+                row_after = conn.execute("SELECT * FROM manual_paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
+                conn.commit()
+                closed = dict(row_after) if row_after else None
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+        if closed:
+            self.log_event(
+                "MAN-EXIT",
+                f"[MANUAL] CLOSED {closed['strike']} {closed['option_type']} ({closed['leg_key']}) @ {closed['exit_price']:.2f} ({reason}) | PnL: ₹{closed['pnl']:+.2f}",
+            )
+            if self.notifier and hasattr(self.notifier, "alert_manual_exit"):
+                self.notifier.alert_manual_exit(
+                    closed["strike"],
+                    closed["option_type"],
+                    closed["leg_key"],
+                    closed["entry_price"],
+                    closed["exit_price"],
+                    closed["qty"],
+                    reason,
+                    closed["pnl"],
+                )
+        return closed
