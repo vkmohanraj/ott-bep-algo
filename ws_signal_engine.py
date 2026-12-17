@@ -766,7 +766,8 @@ class SignalEngine:
             self.trader.on_tick(self.prices)
             return
 
-        if now.weekday() >= 5 or not ("09:18" <= hm <= "13:15"):
+        erz_end = str(self.cfg.get("erz_edge_trade_end", "15:00"))
+        if now.weekday() >= 5 or not ("09:18" <= hm <= erz_end):
             self.trader.on_tick(self.prices)
             return
 
