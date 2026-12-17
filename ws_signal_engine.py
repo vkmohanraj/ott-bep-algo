@@ -746,7 +746,7 @@ class SignalEngine:
                 if new_sl > sl:
                     open_trade["sl_price"] = new_sl
                     open_trade["breakeven_moved"] = be_flag
-                    if getattr(self.trader, "open_trade", None):
+                    if isinstance(getattr(self.trader, "open_trade", None), dict):
                         self.trader.open_trade["sl_price"] = new_sl
                         self.trader.open_trade["breakeven_moved"] = be_flag
                     if self.cfg.get("db_path"):
@@ -874,7 +874,7 @@ class SignalEngine:
         if trade:
             trade["sl_price"] = custom_sl
             trade["target_price"] = run_tgt
-            if getattr(self.trader, "open_trade", None):
+            if isinstance(getattr(self.trader, "open_trade", None), dict):
                 self.trader.open_trade["sl_price"] = custom_sl
                 self.trader.open_trade["target_price"] = run_tgt
             if self.cfg.get("db_path"):
@@ -887,7 +887,7 @@ class SignalEngine:
             sl_p = trade["sl_price"] if trade else custom_sl
             tgt_p = trade["target_price"] if trade else run_tgt
             import threading as _th
-        _th.Thread(target=self.notifier.alert_signal, args=(side, strike, opt_type, ltp, sl_p, tgt_p, qty, strike, t_val, edge_lvl, spot, bool(trade)), daemon=True).start()
+            _th.Thread(target=self.notifier.alert_signal, args=(side, strike, opt_type, ltp, sl_p, tgt_p, qty, strike, t_val, edge_lvl, spot, bool(trade)), daemon=True).start()
 
 
     # ---------------- Isolated Manual Paper Trade Controls ----------------
@@ -1403,7 +1403,7 @@ class SignalEngine:
                     wall_hit = (tz_hi > 0 and spot >= tz_hi - 5.0) or (bep_hi > 0 and spot >= bep_hi - 10.0) or (tot_rng_w > 0 and erz_ce >= tot_rng_w - 5.0) or (bep_pts > 0 and ltp_w >= bep_pts - 8.0)
                 new_sl_w = round(ltp_w - 6.0, 2)
                 if wall_hit and new_sl_w > sl_w:
-                    if getattr(self.trader, "open_trade", None):
+                    if isinstance(getattr(self.trader, "open_trade", None), dict):
                         self.trader.open_trade["sl_price"] = new_sl_w
                         self.trader.open_trade["breakeven_moved"] = 1
                     open_trade["sl_price"] = new_sl_w
@@ -1440,8 +1440,9 @@ class SignalEngine:
             headers = get_headers(self.cfg)
             payload = {"IDX_I": [13], "NSE_FNO": []}
             for info in self.levels["instruments"].values():
-                if info["segment"] == "NSE_FNO":
-                    payload["NSE_FNO"].append(int(info["security_id"]))
+                sid_s = str(info.get("security_id") or "").strip()
+                if info["segment"] == "NSE_FNO" and sid_s.isdigit():
+                    payload["NSE_FNO"].append(int(sid_s))
             r = requests.post("https://api.dhan.co/v2/marketfeed/ltp", headers=headers, json=payload, timeout=5)
             if r.status_code == 200:
                 d = r.json().get("data", {})
@@ -1567,10 +1568,10 @@ class SignalEngine:
 
     async def run(self):
         self._running = True
-        ws_url = f"wss://api-feed.dhan.co?version=2&token={self.cfg['dhan_access_token']}&clientId={self.cfg['dhan_client_id']}&authType=2"
         while self._running:
+            ws_url = f"wss://api-feed.dhan.co?version=2&token={self.cfg['dhan_access_token']}&clientId={self.cfg['dhan_client_id']}&authType=2"
             try:
-                sub_list = [{"ExchangeSegment": info["segment"], "SecurityId": info["security_id"]} for info in self.levels["instruments"].values()]
+                sub_list = [{"ExchangeSegment": info["segment"], "SecurityId": str(info["security_id"]).strip()} for info in self.levels["instruments"].values() if str(info.get("security_id") or "").strip().isdigit()]
                 sub_msg = json.dumps({"RequestCode": 17, "InstrumentCount": len(sub_list), "InstrumentList": sub_list})
                 async with websockets.connect(ws_url, ping_interval=20, ping_timeout=10) as ws:
                     self.ws_connected = True
@@ -1582,7 +1583,7 @@ class SignalEngine:
                     while self._running:
                         if self._force_resubscribe:
                             self._force_resubscribe = False
-                            sub_list = [{"ExchangeSegment": info["segment"], "SecurityId": info["security_id"]} for info in self.levels["instruments"].values()]
+                            sub_list = [{"ExchangeSegment": info["segment"], "SecurityId": str(info["security_id"]).strip()} for info in self.levels["instruments"].values() if str(info.get("security_id") or "").strip().isdigit()]
                             await ws.send(json.dumps({"RequestCode": 17, "InstrumentCount": len(sub_list), "InstrumentList": sub_list}))
                             await asyncio.to_thread(self._poll_rest_fallback)
                         try:
