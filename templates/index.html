@@ -68,6 +68,15 @@
     </div>
   </div>
 
+  <div class="card" id="dhanHealthBanner" style="display:none;margin-bottom:14px;border-left:4px solid var(--red);background:rgba(239,68,68,0.10);">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span id="dhanHealthBadge" class="badge bg-red">DHAN ALERT</span>
+        <span id="dhanHealthMsg" style="font-size:13px;color:var(--text);"></span>
+      </div>
+      <a href="/setup" class="btn" style="padding:4px 10px;font-size:12px;text-decoration:none;">Open /setup &rarr;</a>
+    </div>
+  </div>
   <div class="card" id="dayTrendCard" style="margin-bottom:14px;border-left:4px solid var(--amber);">
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
       <div class="label" style="margin:0;">INTRADAY TREND &amp; OI VERDICT</div>
@@ -245,7 +254,7 @@
     let _manualBusy = false;
     let _lastManualLineKey = '';
 window._niftyChartMode = 'options_sr';
-fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.nifty_chart_levels) window._niftyChartMode = c.nifty_chart_levels;}).catch(()=>{});
+fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.nifty_chart_levels) { window._niftyChartMode = c.nifty_chart_levels; if (latestSnapshot) drawNiftyReferenceLines(latestSnapshot); }}).catch(()=>{});
 
 
     const niftyChartEl = document.getElementById('niftyChartContainer');
@@ -284,66 +293,138 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       priceFormat: { type: 'price', precision: 0, minMove: 1 },
     });
 
+    let _tzPrimitive = null;
     let _lastZoneKey = "";
+
+    function _getTzBounds() {
+      if (!latestSnapshot || !latestSnapshot.levels) return null;
+      const L = latestSnapshot.levels;
+      const tzMid = Number(L.tz_mid) || (L.prev_day_mid ? Math.round(Number(L.prev_day_mid) / 50) * 50 : 0);
+      const rawLo = Number(L.tz_low) || (tzMid ? tzMid - 30 : 0);
+      const rawHi = Number(L.tz_high) || (tzMid ? tzMid + 30 : 0);
+      if (!rawLo || !rawHi) return null;
+      const hi = Math.round(Math.max(rawLo, rawHi));
+      const lo = Math.round(Math.min(rawLo, rawHi));
+      const mid = tzMid || (hi + lo) / 2;
+      return { up: Math.round(mid + 150), hi, lo, dn: Math.round(mid - 150) };
+    }
+
+    function _paintTzBands(ctx, plotW, plotH) {
+      const b = _getTzBounds();
+      if (!b) return false;
+      const yUp = niftyCandleSeries.priceToCoordinate(b.up);
+      const yTzHi = niftyCandleSeries.priceToCoordinate(b.hi);
+      const yTzLo = niftyCandleSeries.priceToCoordinate(b.lo);
+      const yDn = niftyCandleSeries.priceToCoordinate(b.dn);
+      if (yTzHi === null || yTzLo === null) return false;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, plotW, plotH);
+      ctx.clip();
+
+      if (yUp !== null && b.up > b.hi) {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
+        ctx.fillRect(0, Math.min(yUp, yTzHi), plotW, Math.abs(yTzHi - yUp));
+      }
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.28)';
+      ctx.fillRect(0, Math.min(yTzHi, yTzLo), plotW, Math.abs(yTzLo - yTzHi));
+      if (yDn !== null && b.lo > b.dn) {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
+        ctx.fillRect(0, Math.min(yTzLo, yDn), plotW, Math.abs(yDn - yTzLo));
+      }
+
+      ctx.lineWidth = 1;
+      if (yUp !== null && b.up > b.hi) {
+        ctx.strokeStyle = 'rgba(234, 179, 8, 0.55)';
+        ctx.beginPath(); ctx.moveTo(0, yUp); ctx.lineTo(plotW, yUp); ctx.stroke();
+      }
+      if (yDn !== null && b.lo > b.dn) {
+        ctx.strokeStyle = 'rgba(234, 179, 8, 0.55)';
+        ctx.beginPath(); ctx.moveTo(0, yDn); ctx.lineTo(plotW, yDn); ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)';
+      ctx.beginPath(); ctx.moveTo(0, yTzHi); ctx.lineTo(plotW, yTzHi); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, yTzLo); ctx.lineTo(plotW, yTzLo); ctx.stroke();
+      ctx.restore();
+      return true;
+    }
+
+    if (typeof niftyCandleSeries.attachPrimitive === 'function') {
+      zoneCanvas.style.display = 'none';
+      _tzPrimitive = {
+        _requestUpdate: null,
+        attached(param) { this._requestUpdate = param.requestUpdate; },
+        detached() { this._requestUpdate = null; },
+        requestUpdate() { if (this._requestUpdate) this._requestUpdate(); },
+        paneViews() {
+          return [{
+            zOrder: () => 'bottom',
+            renderer: () => ({
+              draw(target) {
+                if (typeof target.useMediaCoordinateSpace === 'function') {
+                  target.useMediaCoordinateSpace(scope => {
+                    _paintTzBands(scope.context, scope.mediaSize.width, scope.mediaSize.height);
+                  });
+                }
+              }
+            })
+          }];
+        }
+      };
+      try {
+        niftyCandleSeries.attachPrimitive(_tzPrimitive);
+      } catch (e) {
+        _tzPrimitive = null;
+        zoneCanvas.style.display = 'block';
+      }
+    }
+
     function renderZones(force = false) {
+      if (_tzPrimitive) {
+        _tzPrimitive.requestUpdate();
+        return;
+      }
       const w = niftyChartEl.clientWidth, h = niftyChartEl.clientHeight;
-      if (zoneCanvas.width !== w || zoneCanvas.height !== h) {
-        zoneCanvas.width = w; zoneCanvas.height = h;
+      const dpr = window.devicePixelRatio || 1;
+      const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+      if (zoneCanvas.width !== cw || zoneCanvas.height !== ch) {
+        zoneCanvas.width = cw; zoneCanvas.height = ch;
+        zoneCanvas.style.width = w + 'px';
+        zoneCanvas.style.height = h + 'px';
         force = true;
       }
       const ctx = zoneCanvas.getContext('2d');
-      if (!latestSnapshot || !latestSnapshot.levels) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const b = _getTzBounds();
+      if (!b) {
         if (_lastZoneKey !== "NONE" || force) {
           ctx.clearRect(0, 0, w, h);
           _lastZoneKey = "NONE";
         }
         return;
       }
-      const L = latestSnapshot.levels;
-      const tzMid = Number(L.tz_mid) || (L.prev_day_mid ? Math.round(Number(L.prev_day_mid) / 50) * 50 : 0);
-      const tzLo = Number(L.tz_low) || (tzMid ? tzMid - 30 : 0);
-      const tzHi = Number(L.tz_high) || (tzMid ? tzMid + 30 : 0);
-      if (!tzLo || !tzHi) return;
-
-      const yUp = niftyCandleSeries.priceToCoordinate(tzMid + 150);
-      const yTzHi = niftyCandleSeries.priceToCoordinate(tzHi);
-      const yTzLo = niftyCandleSeries.priceToCoordinate(tzLo);
-      const yDn = niftyCandleSeries.priceToCoordinate(tzMid - 150);
-      const key = `${w}|${h}|${yUp}|${yTzHi}|${yTzLo}|${yDn}`;
+      const yUp = niftyCandleSeries.priceToCoordinate(b.up);
+      const yTzHi = niftyCandleSeries.priceToCoordinate(b.hi);
+      const yTzLo = niftyCandleSeries.priceToCoordinate(b.lo);
+      const yDn = niftyCandleSeries.priceToCoordinate(b.dn);
+      let psW = 68;
+      try { psW = niftyChart.priceScale('right').width() || 68; } catch (e) {}
+      const key = `${w}|${h}|${psW}|${yUp}|${yTzHi}|${yTzLo}|${yDn}`;
       if (!force && key === _lastZoneKey) return;
       _lastZoneKey = key;
-
       ctx.clearRect(0, 0, w, h);
-      const plotW = Math.max(0, w - 62);
-      const plotH = Math.max(0, h - 26);
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, 0, plotW, plotH);
-      ctx.clip();
-
-      if (yUp !== null && yTzHi !== null) {
-        ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
-        ctx.fillRect(0, Math.min(yUp, yTzHi), plotW, Math.abs(yTzHi - yUp));
-      }
-      if (yTzHi !== null && yTzLo !== null) {
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.30)';
-        ctx.fillRect(0, Math.min(yTzHi, yTzLo), plotW, Math.abs(yTzLo - yTzHi));
-      }
-      if (yTzLo !== null && yDn !== null) {
-        ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
-        ctx.fillRect(0, Math.min(yTzLo, yDn), plotW, Math.abs(yDn - yTzLo));
-      }
-      ctx.lineWidth = 1;
-      if (yUp !== null) { ctx.strokeStyle = 'rgba(234, 179, 8, 0.55)'; ctx.beginPath(); ctx.moveTo(0, yUp); ctx.lineTo(plotW, yUp); ctx.stroke(); }
-      if (yDn !== null) { ctx.strokeStyle = 'rgba(234, 179, 8, 0.55)'; ctx.beginPath(); ctx.moveTo(0, yDn); ctx.lineTo(plotW, yDn); ctx.stroke(); }
-      if (yTzHi !== null) { ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)'; ctx.beginPath(); ctx.moveTo(0, yTzHi); ctx.lineTo(plotW, yTzHi); ctx.stroke(); }
-      if (yTzLo !== null) { ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)'; ctx.beginPath(); ctx.moveTo(0, yTzLo); ctx.lineTo(plotW, yTzLo); ctx.stroke(); }
-      ctx.restore();
+      _paintTzBands(ctx, Math.max(0, w - psW), Math.max(0, h - 26));
     }
-    (function trackZonesLoop() {
-      renderZones(false);
-      requestAnimationFrame(trackZonesLoop);
-    })();
+
+    if (!_tzPrimitive) {
+      try {
+        niftyChart.timeScale().subscribeVisibleLogicalRangeChange(() => renderZones(true));
+      } catch (e) {}
+      ['pointermove', 'pointerup', 'wheel', 'touchend'].forEach(ev => {
+        niftyChartEl.addEventListener(ev, () => requestAnimationFrame(() => renderZones(true)), { passive: true });
+      });
+    }
     window.addEventListener('resize', () => {
       niftyChart.applyOptions({ width: niftyChartEl.clientWidth });
       chart.applyOptions({ width: chartEl.clientWidth });
@@ -409,6 +490,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
         addLineOnly(cpr.s3, '#ef4444', LightweightCharts.LineStyle.Solid);
         addLineOnly(cpr.s4, '#f87171', LightweightCharts.LineStyle.Solid);
       }
+      requestAnimationFrame(() => renderZones(true));
     }
 
     function drawReferenceLines(d) {
@@ -765,6 +847,8 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
     loadNiftyChartHistory();
     loadChartHistory(selectedLeg);
 
+    let _lastTradesRenderKey = '';
+    let _lastLogsRenderKey = '';
     const es = new EventSource('/api/stream');
     es.onmessage = (e) => {
       const d = JSON.parse(e.data);
@@ -773,8 +857,8 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       const L = d.levels, P = d.prices;
 
       try {
-        const _lvlKey = `${L.expiry}|${L.atm_strike}|${JSON.stringify((L.instruments && L.instruments.NIFTY_SPOT && L.instruments.NIFTY_SPOT.active_levels) || {})}`;
-        if (firstLoad || window._lastLvlKey !== _lvlKey) { window._lastLvlKey = _lvlKey; drawReferenceLines(d); }
+        const _lvlKey = `${L.expiry}|${L.atm_strike}|${L.tz_low}|${L.tz_high}|${L.tz_mid}|${L.bep_lower}|${L.bep_upper}|${JSON.stringify((L.instruments && L.instruments.NIFTY_SPOT && L.instruments.NIFTY_SPOT.active_levels) || {})}`;
+        if (firstLoad || window._lastLvlKey !== _lvlKey) { window._lastLvlKey = _lvlKey; drawReferenceLines(d); renderZones(true); }
         if (d.live_bars && d.live_bars.NIFTY_SPOT) {
           niftyCandleSeries.update(d.live_bars.NIFTY_SPOT);
           renderZones();
@@ -787,7 +871,7 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       }
 
       const wsB = document.getElementById('wsBadge');
-      wsB.textContent = d.ws_connected ? `WS LIVE (${d.last_tick})` : `REST SYNC (${d.last_tick})`;
+      wsB.textContent = d.ws_connected ? `WS LIVE (${d.last_tick})` : `${d.ws_status || 'REST SYNC'} (${d.last_tick})`;
       wsB.className = 'badge ' + (d.ws_connected ? 'bg-green' : 'bg-amber');
 
       document.getElementById('expiryTag').textContent = `Expiry: ${L.expiry}`;
@@ -863,7 +947,10 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       `;
     }
 
-      document.getElementById('tradesBody').innerHTML = d.trades.map(t => `
+      const _tradesKey = JSON.stringify(d.trades || []);
+      if (_tradesKey !== _lastTradesRenderKey) {
+        _lastTradesRenderKey = _tradesKey;
+        document.getElementById('tradesBody').innerHTML = (d.trades || []).map(t => `
         <tr>
           <td>${t.entry_time}</td>
           <td><strong>${t.signal_type}</strong></td>
@@ -880,12 +967,17 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
           <td style="color:${t.pnl >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:700;">₹${t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(2)}</td>
         </tr>
       `).join('') || '<tr><td colspan="13" style="color:var(--muted)">No paper trades yet today</td></tr>';
+      }
 
       try { updateManualBar(d); updateManualLedger(d); drawManualLines(d); } catch (_me) { console.warn('Manual UI update skipped:', _me); }
 
-      document.getElementById('logsBox').innerHTML = d.logs.map(l =>
-        `<div>[${l.ts}] <strong>${l.level}</strong>: ${l.message}</div>`
-      ).join('');
+      const _logsKey = JSON.stringify(d.logs || []);
+      if (_logsKey !== _lastLogsRenderKey) {
+        _lastLogsRenderKey = _logsKey;
+        document.getElementById('logsBox').innerHTML = (d.logs || []).map(l =>
+          `<div>[${l.ts}] <strong>${l.level}</strong>: ${l.message}</div>`
+        ).join('');
+      }
     };
   
     // --- Intraday OI Charts (Change-in-OI PCR & OI Added Calls vs Puts) ---

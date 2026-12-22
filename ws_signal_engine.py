@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 import websockets
 from levels_engine import get_headers
+from dhan_error_handler import DhanErrorGuard, DhanDisconnectError
 from spot_candle_patterns import classify_spot_3m, classify_market_sentiment
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -64,6 +65,7 @@ class SignalEngine:
         self.ws_connected = False
         self.last_tick_time = "--:--:--"
         self._running = False
+        self.dhan_guard = DhanErrorGuard(cfg, trader=trader, notifier=notifier)
 
         tracked = ("NIFTY_SPOT", "ATM_CE", "ATM_PE", "ERZ_CE", "ERZ_PE", "ERZ_OTM_PE", "ERZ_OTM_CE")
         self.cur_candles = {}
@@ -261,6 +263,8 @@ class SignalEngine:
         return res
 
     def _poll_option_chain_oi(self, force: bool = False):
+        if getattr(self, "dhan_guard", None) and self.dhan_guard.should_pause_rest():
+            return
         now_ts = datetime.now(IST).timestamp()
         if not force and (now_ts - getattr(self, "_last_oi_poll_ts", 0.0)) < 60.0:
             return
@@ -274,6 +278,8 @@ class SignalEngine:
                 timeout=6,
             )
             if r.status_code != 200:
+                if getattr(self, "dhan_guard", None):
+                    self.dhan_guard.handle_rest_response(r, source="REST OI")
                 return
             oc = r.json().get("data", {}).get("oc", {})
             if not oc:
@@ -1420,9 +1426,14 @@ class SignalEngine:
         self.trader.on_tick(self.prices)
 
     def _parse_binary_packet(self, data: bytes):
-        if len(data) < 12:
+        if not data or len(data) < 8:
             return
         feed_code = data[0]
+        if feed_code == 50:
+            res = self.dhan_guard.handle_ws_disconnect(data)
+            raise DhanDisconnectError((res or {}).get("code", "50"))
+        if len(data) < 12:
+            return
         if feed_code in (2, 4, 8):
             sec_id = str(struct.unpack("<i", data[4:8])[0])
             ltp = round(struct.unpack("<f", data[8:12])[0], 2)
@@ -1430,6 +1441,7 @@ class SignalEngine:
             matched_keys = [k for k, v in (self.levels.get("instruments") or {}).items() if str(v.get("security_id")) == sec_id]
             if matched_keys and ltp > 0:
                 self.last_tick_time = datetime.now(IST).strftime("%H:%M:%S")
+                self.dhan_guard.record_ok("WebSocket")
                 for key in matched_keys:
                     self.prices[key] = ltp
                     if cum_vol > 0:
@@ -1438,6 +1450,8 @@ class SignalEngine:
                 self.evaluate_strategy()
 
     def _poll_rest_fallback(self):
+        if getattr(self, "dhan_guard", None) and self.dhan_guard.should_pause_rest():
+            return
         try:
             headers = get_headers(self.cfg)
             payload = {"IDX_I": [13], "NSE_FNO": []}
@@ -1446,6 +1460,12 @@ class SignalEngine:
                 if info["segment"] == "NSE_FNO" and sid_s.isdigit():
                     payload["NSE_FNO"].append(int(sid_s))
             r = requests.post("https://api.dhan.co/v2/marketfeed/ltp", headers=headers, json=payload, timeout=5)
+            if r.status_code != 200:
+                if getattr(self, "dhan_guard", None):
+                    self.dhan_guard.handle_rest_response(r, source="REST LTP")
+                return
+            if getattr(self, "dhan_guard", None):
+                self.dhan_guard.record_ok("REST LTP")
             if r.status_code == 200:
                 d = r.json().get("data", {})
                 for seg in ("IDX_I", "NSE_FNO"):
@@ -1568,24 +1588,74 @@ class SignalEngine:
                 pass
         return [merged[k] for k in sorted(merged.keys())]
 
+    def _is_dhan_market_session(self) -> bool:
+        """Return whether the NSE cash/F&O session is normally open (IST).
+
+        Exchange holidays are not available in this local check; on a weekday
+        holiday the connection may still be attempted during these hours.
+        """
+        now = datetime.now(IST)
+        if now.weekday() >= 5:
+            return False
+        hm = now.strftime("%H:%M")
+        return "09:15" <= hm <= "15:30"
+
+    def notify_token_refreshed(self):
+        if hasattr(self, "dhan_guard"):
+            self.dhan_guard.notify_token_updated()
+        self._force_reconnect = True
+        self._force_resubscribe = True
+
     async def run(self):
         self._running = True
+        self._force_reconnect = False
         while self._running:
-            ws_url = f"wss://api-feed.dhan.co?version=2&token={self.cfg['dhan_access_token']}&clientId={self.cfg['dhan_client_id']}&authType=2"
+            guard = getattr(self, "dhan_guard", None)
+            if guard:
+                guard.check_token_changed(self.cfg)
+                if guard.auth_paused:
+                    self.ws_connected = False
+                    await asyncio.sleep(2)
+                    continue
+                rem = guard.backoff_remaining_sec()
+                if rem > 0:
+                    self.ws_connected = False
+                    await asyncio.sleep(min(5, rem))
+                    continue
+
+            ws_url = (
+                f"wss://api-feed.dhan.co?version=2"
+                f"&token={self.cfg['dhan_access_token']}"
+                f"&clientId={self.cfg['dhan_client_id']}&authType=2"
+            )
             try:
-                sub_list = [{"ExchangeSegment": info["segment"], "SecurityId": str(info["security_id"]).strip()} for info in self.levels["instruments"].values() if str(info.get("security_id") or "").strip().isdigit()]
+                sub_list = [
+                    {"ExchangeSegment": info["segment"], "SecurityId": str(info["security_id"]).strip()}
+                    for info in self.levels["instruments"].values()
+                    if str(info.get("security_id") or "").strip().isdigit()
+                ]
                 sub_msg = json.dumps({"RequestCode": 17, "InstrumentCount": len(sub_list), "InstrumentList": sub_list})
                 async with websockets.connect(ws_url, ping_interval=20, ping_timeout=10) as ws:
                     self.ws_connected = True
                     self._force_resubscribe = False
+                    self._force_reconnect = False
+                    self._ws_backoff = 3
                     await ws.send(sub_msg)
                     self.trader.log_event("SYS", "DhanHQ v2 Quote WebSocket connected (3m Absorption Filter ON)")
                     await asyncio.to_thread(self._poll_rest_fallback)
-                    await asyncio.to_thread(self._poll_option_chain_oi, True)
+                    if hasattr(self, "_poll_option_chain_oi"):
+                        await asyncio.to_thread(self._poll_option_chain_oi, True)
                     while self._running:
+                        if getattr(self, "_force_reconnect", False):
+                            self._force_reconnect = False
+                            break
                         if self._force_resubscribe:
                             self._force_resubscribe = False
-                            sub_list = [{"ExchangeSegment": info["segment"], "SecurityId": str(info["security_id"]).strip()} for info in self.levels["instruments"].values() if str(info.get("security_id") or "").strip().isdigit()]
+                            sub_list = [
+                                {"ExchangeSegment": info["segment"], "SecurityId": str(info["security_id"]).strip()}
+                                for info in self.levels["instruments"].values()
+                                if str(info.get("security_id") or "").strip().isdigit()
+                            ]
                             await ws.send(json.dumps({"RequestCode": 17, "InstrumentCount": len(sub_list), "InstrumentList": sub_list}))
                             await asyncio.to_thread(self._poll_rest_fallback)
                         try:
@@ -1593,14 +1663,33 @@ class SignalEngine:
                             if isinstance(msg, bytes):
                                 self._parse_binary_packet(msg)
                         except asyncio.TimeoutError:
-                            await asyncio.to_thread(self._poll_rest_fallback)
+                            if not (guard and guard.should_pause_rest()):
+                                await asyncio.to_thread(self._poll_rest_fallback)
+            except DhanDisconnectError:
+                self.ws_connected = False
+                if guard and guard.auth_paused:
+                    await asyncio.sleep(2)
+                else:
+                    rem = guard.backoff_remaining_sec() if guard else 5
+                    await asyncio.sleep(min(5, max(2, rem)))
             except Exception as e:
                 self.ws_connected = False
-                err_txt = str(e) or type(e).__name__
-                self.trader.log_event("WARN", f"WS reconnecting ({err_txt}); running REST LTP sync")
-                await asyncio.to_thread(self._poll_rest_fallback)
-                self._ws_backoff = min(60, getattr(self, '_ws_backoff', 3) * 2) if datetime.now(IST).weekday() >= 5 or not ('09:00' <= datetime.now(IST).strftime('%H:%M') <= '15:35') else 5
-                await asyncio.sleep(self._ws_backoff)
+                res = guard.handle_ws_exception(e) if guard else {"action": "TRANSIENT"}
+                act = (res or {}).get("action", "TRANSIENT")
+                if act == "PAUSE_AUTH":
+                    await asyncio.sleep(2)
+                elif act == "BACKOFF":
+                    rem = guard.backoff_remaining_sec() if guard else 15
+                    await asyncio.sleep(min(5, max(2, rem)))
+                else:
+                    err_txt = str(e) or type(e).__name__
+                    self.trader.log_event("WARN", f"WS reconnecting ({err_txt}); running REST LTP sync")
+                    if not (guard and guard.should_pause_rest()):
+                        await asyncio.to_thread(self._poll_rest_fallback)
+                    is_mkt = (datetime.now(IST).weekday() < 5 and "09:00" <= datetime.now(IST).strftime("%H:%M") <= "15:35")
+                    self._ws_backoff = 5 if is_mkt else min(60, getattr(self, "_ws_backoff", 3) * 2)
+                    await asyncio.sleep(self._ws_backoff)
+
 
     def get_snapshot(self) -> dict:
         open_trade = self.trader.get_open_trade()
@@ -1639,6 +1728,7 @@ class SignalEngine:
         return {
             "time": datetime.now(IST).strftime("%H:%M:%S"),
             "ws_connected": self.ws_connected,
+            "ws_status": getattr(self, "ws_status", "STARTING"),
             "last_tick": self.last_tick_time,
             "active_signal": self.active_signal,
             "ce_state": f"{self.ce_state}{'[ABS]' if self.lower_bep_absorbed else ''}",
@@ -1657,5 +1747,6 @@ class SignalEngine:
             "manual_realized_pnl": round(manual_realized, 2),
             "manual_unrealized_pnl": manual_unrealized,
             "manual_net_pnl": round(manual_realized + manual_unrealized, 2),
+            "dhan_health": self.dhan_guard.to_dict() if hasattr(self, "dhan_guard") else {"state": "OK"},
             "logs": self.trader.get_recent_logs(25),
         }

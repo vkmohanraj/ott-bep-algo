@@ -10,6 +10,42 @@ templates = Jinja2Templates(directory="templates")
 
 def create_app(cfg: dict, engine) -> FastAPI:
     app = FastAPI(title="OTT BEP NIFTY Paper Trader")
+    app.state.snapshot_payload = "{}"
+    app.state.snapshot_task = None
+
+    async def publish_snapshots():
+        """Build one snapshot per second off the ASGI event loop.
+
+        All SSE clients consume the same serialized payload; they never trigger
+        their own SQLite reads or snapshot calculations.
+        """
+        while True:
+            try:
+                snapshot = await asyncio.to_thread(engine.get_snapshot)
+                app.state.snapshot_payload = json.dumps(snapshot, separators=(",", ":"), default=str)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # Keep serving the last good snapshot if a transient DB read fails.
+                try:
+                    engine.trader.log_event("WARN", f"Dashboard snapshot refresh failed: {exc}")
+                except Exception:
+                    pass
+            await asyncio.sleep(1)
+
+    @app.on_event("startup")
+    async def start_snapshot_publisher():
+        app.state.snapshot_task = asyncio.create_task(publish_snapshots())
+
+    @app.on_event("shutdown")
+    async def stop_snapshot_publisher():
+        task = app.state.snapshot_task
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     @app.get("/export")
     def export_session(date: str = ""):
@@ -41,14 +77,25 @@ def create_app(cfg: dict, engine) -> FastAPI:
         return templates.TemplateResponse("index.html", {"request": request})
 
     @app.get("/api/stream")
-    async def stream():
+    async def stream(request: Request):
         async def event_gen():
-            while True:
-                payload = json.dumps(engine.get_snapshot())
-                yield f"data: {payload}\n\n"
+            last_payload = None
+            while not await request.is_disconnected():
+                payload = app.state.snapshot_payload
+                # Send only when the shared snapshot changes. A heartbeat keeps
+                # proxies from treating an otherwise quiet stream as idle.
+                if payload != "{}" and payload != last_payload:
+                    yield f"data: {payload}\n\n"
+                    last_payload = payload
+                else:
+                    yield ": keep-alive\n\n"
                 await asyncio.sleep(1)
 
-        return StreamingResponse(event_gen(), media_type="text/event-stream")
+        return StreamingResponse(
+            event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/api/candles/{leg_key}")
     async def get_candles(leg_key: str):
@@ -175,6 +222,7 @@ def create_app(cfg: dict, engine) -> FastAPI:
         engine.trader.log_event("SYS", f"Setup saved | Active rules: {active_r}/{total_r}")
         msg = "Saved & applied."
         if tok_chg:
+            if hasattr(engine, "notify_token_refreshed"): engine.notify_token_refreshed()
             nl = await asyncio.to_thread(compute_and_store_levels, cfg)
             engine.levels = nl; engine.sec_to_key = {v["security_id"]: k for k, v in nl["instruments"].items()}; engine._force_resubscribe = True
             engine.ce_state = engine.pe_state = "IDLE"; engine.active_signal = "WAITING"

@@ -161,3 +161,34 @@ class TelegramNotifier:
             f"🕒 <i>{now_str} IST</i>"
         )
         self.send_async(msg)
+
+    def alert_dhan_error(
+        self,
+        code: str,
+        category: str,
+        source: str,
+        detail: str,
+        action_hint: str,
+    ):
+        now_str = datetime.now(IST).strftime("%H:%M:%S")
+        icon = "🔐" if "AUTH" in category else ("🚦" if "RATE" in category else "⚠️")
+        msg = (
+            f"{icon} <b>[DHAN {category} · {code}]</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Source:</b> {source}\n"
+            f"<b>Detail:</b> {detail}\n"
+            f"<b>Action:</b> {action_hint}\n"
+            f"🕒 <i>{now_str} IST</i>"
+        )
+        self.send_async(msg)
+
+    def alert_dhan_recovered(self, prev_state: str, via: str):
+        now_str = datetime.now(IST).strftime("%H:%M:%S")
+        msg = (
+            f"✅ <b>[DHAN FEED RECOVERED]</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Cleared <b>{prev_state}</b> via {via}.\n"
+            f"Live feed &amp; REST sync resumed.\n"
+            f"🕒 <i>{now_str} IST</i>"
+        )
+        self.send_async(msg)
