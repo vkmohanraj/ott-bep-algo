@@ -89,6 +89,31 @@
       <span>Wall Shift: <strong id="dayWallShiftVal" style="color:var(--text);">STEADY</strong></span>
     </div>
   </div>
+  <div class="card" id="shortCoveringCard" style="margin-bottom:14px;border-left:4px solid var(--amber);">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="label" style="margin:0;">LIVE SHORT-COVERING RADAR</div>
+        <span id="scWindowBadge" class="badge bg-blue">15m OI</span>
+      </div>
+      <span id="scStateBadge" class="badge bg-amber">WARMING UP</span>
+    </div>
+    <div id="scSummary" style="font-size:13px;color:var(--text);margin-bottom:8px;line-height:1.4;">Collecting 5m / 15m per-strike OI history around ATM...</div>
+    <div style="overflow-x:auto;">
+      <table style="width:100%;border-collapse:collapse;font-size:12px;">
+        <thead>
+          <tr style="color:var(--muted);border-bottom:1px solid rgba(148,163,184,0.18);text-align:right;">
+            <th style="text-align:left;padding:4px 6px;">Strike</th>
+            <th style="padding:4px 6px;">CE OI (Δ%)</th>
+            <th style="padding:4px 6px;">PE OI (Δ%)</th>
+            <th style="text-align:right;padding:4px 6px;">Flow</th>
+          </tr>
+        </thead>
+        <tbody id="scStrikeBody">
+          <tr><td colspan="4" style="padding:6px;color:var(--muted);text-align:center;">Waiting for Option Chain poll...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
 
   <div class="grid-4">
     <div class="card">
@@ -927,6 +952,65 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
         const wEl = document.getElementById('dayWallShiftVal');
         wEl.textContent = wsTxt;
         wEl.style.color = wsTxt.includes('PUT WALL UP') || wsTxt.includes('CALL WALL UP') ? 'var(--green)' : (wsTxt.includes('DN') ? 'var(--red)' : 'var(--text)');
+        const SC = d.short_covering || (d.levels && d.levels.short_covering);
+        const scCard = document.getElementById('shortCoveringCard');
+        if (SC && scCard) {
+          const st = String(SC.state || 'WARMING_UP');
+          const tone = String(SC.tone || 'amber');
+          const bCol = tone === 'green' ? 'var(--green)' : (tone === 'red' ? 'var(--red)' : 'var(--amber)');
+          scCard.style.borderLeftColor = bCol;
+          const sBdg = document.getElementById('scStateBadge');
+          const wBdg = document.getElementById('scWindowBadge');
+          const sTxt = document.getElementById('scSummary');
+          const sBody = document.getElementById('scStrikeBody');
+          if (wBdg) {
+            const spChg = Number(SC.spot_15m_chg || 0);
+            wBdg.textContent = `${SC.window || '15m'} | Spot ${spChg >= 0 ? '+' : ''}${spChg.toFixed(0)}`;
+          }
+          if (sBdg) {
+            const lblMap = {
+              CE_SQUEEZE: `🔥 CALL SHORT COVERING (${SC.strength || 'HIGH'})`,
+              PE_SQUEEZE: `🔥 PUT SHORT COVERING (${SC.strength || 'HIGH'})`,
+              WATCH_CE_SQUEEZE: '👀 WATCH CE UNWIND',
+              WATCH_PE_SQUEEZE: '👀 WATCH PE UNWIND',
+              NEUTRAL: 'NO SQUEEZE',
+              WARMING_UP: 'WARMING UP'
+            };
+            sBdg.textContent = lblMap[st] || st;
+            sBdg.className = 'badge ' + (tone === 'green' ? 'bg-green' : (tone === 'red' ? 'bg-red' : 'bg-amber'));
+          }
+          if (sTxt) sTxt.textContent = SC.summary || '';
+          if (sBody && Array.isArray(SC.strikes) && SC.strikes.length > 0) {
+            const fmtPct = (v) => (v === null || v === undefined) ? '--' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(1)}%`;
+            const pctCol = (v, isCoverGood) => {
+              if (v === null || v === undefined) return 'var(--muted)';
+              if (Number(v) <= -2.5) return isCoverGood ? 'var(--green)' : 'var(--red)';
+              if (Number(v) >= 3.0) return isCoverGood ? 'var(--red)' : 'var(--green)';
+              return 'var(--text)';
+            };
+            const tagLbl = (t) => ({
+              'CE_COVER+PE_ADD': '🔥 CE Cover',
+              'PE_COVER+CE_ADD': '🔥 PE Cover',
+              'CE_COVER': 'CE Unwind',
+              'PE_COVER': 'PE Unwind',
+              'PE_WRITE': 'PE Add',
+              'CE_WRITE': 'CE Add',
+              'QUIET': 'Quiet'
+            }[t] || t);
+            sBody.innerHTML = SC.strikes.map((r) => {
+              const pCe = (r.ce_15m_pct !== null && r.ce_15m_pct !== undefined) ? r.ce_15m_pct : r.ce_5m_pct;
+              const pPe = (r.pe_15m_pct !== null && r.pe_15m_pct !== undefined) ? r.pe_15m_pct : r.pe_5m_pct;
+              const bg = r.is_atm ? 'background:rgba(59,130,246,0.12);font-weight:600;' : '';
+              const tCol = r.tag.includes('CE_COVER') ? 'var(--green)' : (r.tag.includes('PE_COVER') ? 'var(--red)' : 'var(--muted)');
+              return `<tr style="border-bottom:1px solid rgba(148,163,184,0.10);${bg}">
+                <td style="text-align:left;padding:4px 6px;">${r.strike}${r.is_atm ? ' ★' : ''}</td>
+                <td style="text-align:right;padding:4px 6px;">${Number(r.ce_oi_lakh || 0).toFixed(1)}L <span style="color:${pctCol(pCe, true)};">(${fmtPct(pCe)})</span></td>
+                <td style="text-align:right;padding:4px 6px;">${Number(r.pe_oi_lakh || 0).toFixed(1)}L <span style="color:${pctCol(pPe, false)};">(${fmtPct(pPe)})</span></td>
+                <td style="text-align:right;padding:4px 6px;color:${tCol};">${tagLbl(r.tag)}</td>
+              </tr>`;
+            }).join('');
+          }
+        }
         const DH = d.dhan_health;
         const dhBan = document.getElementById('dhanHealthBanner');
         if (dhBan) {

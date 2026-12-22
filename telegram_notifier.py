@@ -192,3 +192,28 @@ class TelegramNotifier:
             f"🕒 <i>{now_str} IST</i>"
         )
         self.send_async(msg)
+
+    def alert_short_covering(
+        self,
+        kind: str,
+        strength: str,
+        strike: int,
+        spot: float,
+        spot_chg: float,
+        window: str,
+        summary: str,
+    ):
+        now_str = datetime.now(IST).strftime("%H:%M:%S")
+        is_ce = (kind == "CE_SQUEEZE")
+        title = "CALL SHORT COVERING (BULL SQUEEZE)" if is_ce else "PUT SHORT COVERING (BEAR SQUEEZE)"
+        icon = "🔥🟢" if is_ce else "🔥🔴"
+        msg = (
+            f"{icon} <b>[SHORT COVERING · {strength}]</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Signal:</b> {title}\n"
+            f"<b>Trapped Strike:</b> {strike} {'CE' if is_ce else 'PE'}\n"
+            f"<b>NIFTY Spot:</b> {spot:.1f} ({spot_chg:+.1f} pts in {window})\n"
+            f"<b>Detail:</b> {summary}\n"
+            f"🕒 <i>{now_str} IST</i>"
+        )
+        self.send_async(msg)

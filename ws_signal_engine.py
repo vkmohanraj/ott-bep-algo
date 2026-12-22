@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 import websockets
 from levels_engine import get_headers
+from short_covering_radar import ShortCoveringRadar
 from dhan_error_handler import DhanErrorGuard, DhanDisconnectError
 from spot_candle_patterns import classify_spot_3m, classify_market_sentiment
 
@@ -65,6 +66,7 @@ class SignalEngine:
         self.ws_connected = False
         self.last_tick_time = "--:--:--"
         self._running = False
+        self.sc_radar = ShortCoveringRadar(cfg, trader=trader, notifier=notifier)
         self.dhan_guard = DhanErrorGuard(cfg, trader=trader, notifier=notifier)
 
         tracked = ("NIFTY_SPOT", "ATM_CE", "ATM_PE", "ERZ_CE", "ERZ_PE", "ERZ_OTM_PE", "ERZ_OTM_CE")
@@ -345,6 +347,15 @@ class SignalEngine:
             self.levels["oi_max_pain"] = max_pain_strike
             self.levels["oi_ce_chg_cr"] = round(chg_ce_oi / 1e7, 2)
             self.levels["oi_pe_chg_cr"] = round(chg_pe_oi / 1e7, 2)
+            try:
+                _sc_dt = datetime.now(IST)
+                _sc_td = _sc_dt.strftime("%Y-%m-%d")
+                _sc_spot = float(self.prices.get("NIFTY_SPOT") or (r.json().get("data", {}) or {}).get("last_price") or 0.0)
+                _sc_exp = (str(self.levels.get("expiry") or "") == _sc_td)
+                if hasattr(self, "sc_radar") and _sc_spot > 0:
+                    self.levels["short_covering"] = self.sc_radar.update(oc, _sc_spot, now_ts=_sc_dt.timestamp(), now_hm=_sc_dt.strftime("%H:%M"), trade_date=_sc_td, is_expiry=_sc_exp, is_weekday=(_sc_dt.weekday() < 5))
+            except Exception:
+                pass
             self.levels["oi_net_diff_cr"] = round((chg_pe_oi - chg_ce_oi) / 1e7, 2)
             td_oi = datetime.now(IST).strftime("%Y-%m-%d")
             if getattr(self, "_day_tracker_date", "") != td_oi:
@@ -1748,5 +1759,6 @@ class SignalEngine:
             "manual_unrealized_pnl": manual_unrealized,
             "manual_net_pnl": round(manual_realized + manual_unrealized, 2),
             "dhan_health": self.dhan_guard.to_dict() if hasattr(self, "dhan_guard") else {"state": "OK"},
+            "short_covering": self.sc_radar.to_dict() if hasattr(self, "sc_radar") else None,
             "logs": self.trader.get_recent_logs(25),
         }
