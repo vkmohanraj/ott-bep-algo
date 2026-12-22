@@ -431,6 +431,9 @@ class DhanErrorGuard:
             self._alert_recovered(prev_state, "/setup token refresh")
 
     def record_ok(self, source: str = "Feed"):
+        src_u = str(source).upper()
+        if self.state == "RATE_LIMITED" and "REST" in str(self.last_source).upper() and ("WEB" in src_u or "WS" in src_u):
+            return
         prev_state = self.state
         self.consec_rate_limits = 0
         self.consec_server_errs = 0

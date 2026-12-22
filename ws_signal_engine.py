@@ -1655,6 +1655,7 @@ class SignalEngine:
                     self.trader.log_event("SYS", "DhanHQ v2 Quote WebSocket connected (3m Absorption Filter ON)")
                     await asyncio.to_thread(self._poll_rest_fallback)
                     if hasattr(self, "_poll_option_chain_oi"):
+                        await asyncio.sleep(4)
                         await asyncio.to_thread(self._poll_option_chain_oi, True)
                     while self._running:
                         if getattr(self, "_force_reconnect", False):
