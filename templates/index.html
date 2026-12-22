@@ -79,14 +79,22 @@
   </div>
   <div class="card" id="dayTrendCard" style="margin-bottom:14px;border-left:4px solid var(--amber);">
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-      <div class="label" style="margin:0;">INTRADAY TREND &amp; OI VERDICT</div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="label" style="margin:0;">NIFTY BRAIN — DAY STORY</div>
+        <span id="brainModeBadge" class="badge bg-amber">WATCH ONLY</span>
+      </div>
       <span id="dayTrendBadge" class="badge bg-amber">WAITING FOR OI FLOW</span>
     </div>
-    <div id="dayTrendReason" style="font-size:13px;color:var(--text);margin-bottom:8px;">Waiting for Option Chain OI snapshot...</div>
-    <div style="display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--muted);">
-      <span>Day Move / Fuel: <strong id="dayFuelVal" style="color:var(--text);">--</strong></span>
-      <span>Net OI Lead: <strong id="dayNetOiVal" style="color:var(--text);">--</strong></span>
-      <span>Wall Shift: <strong id="dayWallShiftVal" style="color:var(--text);">STEADY</strong></span>
+    <div id="dayTrendReason" style="font-size:13px;color:var(--text);margin-bottom:8px;line-height:1.45;">Waiting for Option Chain OI snapshot...</div>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted);">
+      <span>Fuel: <strong id="dayFuelVal" style="color:var(--text);">--</strong></span>
+      <span>Road: <strong id="brainRoadVal" style="color:var(--text);">--</strong></span>
+      <span>Net OI: <strong id="dayNetOiVal" style="color:var(--text);">--</strong></span>
+      <span>Walls: <strong id="dayWallShiftVal" style="color:var(--text);">STEADY</strong></span>
+      <span>Brain Gate: <strong id="brainGateVal" style="color:var(--text);">WAIT</strong></span>
+    </div>
+    <div id="brainShadowRow" style="display:none;margin-top:8px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.16);font-size:12px;color:var(--muted);">
+      Last Watch Call: <strong id="brainShadowVal" style="color:var(--text);">--</strong>
     </div>
   </div>
   <div class="card" id="shortCoveringCard" style="margin-bottom:14px;border-left:4px solid var(--amber);">
@@ -952,6 +960,40 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
         const wEl = document.getElementById('dayWallShiftVal');
         wEl.textContent = wsTxt;
         wEl.style.color = wsTxt.includes('PUT WALL UP') || wsTxt.includes('CALL WALL UP') ? 'var(--green)' : (wsTxt.includes('DN') ? 'var(--red)' : 'var(--text)');
+        const B = d.brain || (d.levels && d.levels.brain);
+        const mBdg = document.getElementById('brainModeBadge');
+        const rEl = document.getElementById('brainRoadVal');
+        const gEl = document.getElementById('brainGateVal');
+        const shRow = document.getElementById('brainShadowRow');
+        const shVal = document.getElementById('brainShadowVal');
+        if (B) {
+          if (mBdg) {
+            const isWatch = (B.watch_only !== false);
+            mBdg.textContent = isWatch ? 'WATCH ONLY' : (B.co_pilot_only ? 'CO-PILOT' : 'AUTO-BRAIN');
+            mBdg.className = 'badge ' + (isWatch || B.co_pilot_only ? 'bg-amber' : 'bg-blue');
+          }
+          if (rEl) {
+            rEl.textContent = `↑${Number(B.room_up || 0).toFixed(0)}pt (${Number(B.next_res || 0).toFixed(0)}) | ↓${Number(B.room_dn || 0).toFixed(0)}pt (${Number(B.next_sup || 0).toFixed(0)})`;
+          }
+          if (gEl) {
+            if (B.allow_ce && !B.allow_pe) {
+              gEl.textContent = 'CE ON | PE BLOCKED';
+              gEl.style.color = 'var(--green)';
+            } else if (B.allow_pe && !B.allow_ce) {
+              gEl.textContent = 'PE ON | CE BLOCKED';
+              gEl.style.color = 'var(--red)';
+            } else {
+              gEl.textContent = 'HOLD FIRE (NO CHASE)';
+              gEl.style.color = 'var(--amber)';
+            }
+          }
+          if (shRow && shVal && B.last_shadow) {
+            const S = B.last_shadow;
+            shRow.style.display = 'block';
+            shVal.textContent = `${S.ts} · ${S.side} ${S.strike} ${S.opt_type} @ ₹${Number(S.ltp || 0).toFixed(1)} (${S.setup} | Spot ${S.spot})`;
+            shVal.style.color = S.opt_type === 'CE' ? 'var(--green)' : 'var(--red)';
+          }
+        }
         const SC = d.short_covering || (d.levels && d.levels.short_covering);
         const scCard = document.getElementById('shortCoveringCard');
         if (SC && scCard) {

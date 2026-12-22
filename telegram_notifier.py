@@ -217,3 +217,57 @@ class TelegramNotifier:
             f"🕒 <i>{now_str} IST</i>"
         )
         self.send_async(msg)
+
+    def alert_brain_shift(
+        self,
+        bias: str,
+        action: str,
+        spot: float,
+        story: str,
+        fuel_pct: float,
+        room_up: float,
+        room_dn: float,
+        next_res: float,
+        next_sup: float,
+        co_pilot: bool = True,
+        watch_only: bool = True,
+    ):
+        now_str = datetime.now(IST).strftime("%H:%M:%S")
+        mode_tag = "WATCH ONLY" if watch_only else ("CO-PILOT" if co_pilot else "AUTO-BRAIN")
+        icon = "🟢" if "BULL" in bias else ("🔴" if "BEAR" in bias else "🟡")
+        msg = (
+            f"🧠 <b>[NIFTY BRAIN · {mode_tag}] {bias}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"{icon} <b>Action:</b> {action}\n"
+            f"<b>NIFTY Spot:</b> {spot:.1f} | <b>Fuel:</b> {fuel_pct:.0f}%\n"
+            f"<b>Road:</b> ↑{room_up:.0f}pts ({next_res:.0f}) | ↓{room_dn:.0f}pts ({next_sup:.0f})\n"
+            f"<b>Story:</b> {story}\n"
+            f"🕒 <i>{now_str} IST</i>"
+        )
+        self.send_async(msg)
+
+    def alert_brain_watch_call(
+        self,
+        side: str,
+        strike: int,
+        opt_type: str,
+        ltp: float,
+        spot: float,
+        setup_name: str,
+        fuel_pct: float,
+        room_pts: float,
+        wall: float,
+    ):
+        now_str = datetime.now(IST).strftime("%H:%M:%S")
+        icon = "👁️🟢" if opt_type == "CE" else "👁️🔴"
+        msg = (
+            f"{icon} <b>[BRAIN WATCH CALL · NO TRADE]</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Would Take:</b> {side} ({strike} {opt_type}) @ ₹{ltp:.2f}\n"
+            f"<b>Setup:</b> {setup_name}\n"
+            f"<b>NIFTY Spot:</b> {spot:.1f} | <b>Fuel:</b> {fuel_pct:.0f}%\n"
+            f"<b>Road Ahead:</b> {room_pts:.0f}pts to {wall:.0f}\n"
+            f"<i>Watch-only shadow call — active engine untouched.</i>\n"
+            f"🕒 <i>{now_str} IST</i>"
+        )
+        self.send_async(msg)

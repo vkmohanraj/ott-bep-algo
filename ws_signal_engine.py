@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 import websockets
 from levels_engine import get_headers
+from nifty_brain import NiftyBrain
 from short_covering_radar import ShortCoveringRadar
 from dhan_error_handler import DhanErrorGuard, DhanDisconnectError
 from spot_candle_patterns import classify_spot_3m, classify_market_sentiment
@@ -66,6 +67,7 @@ class SignalEngine:
         self.ws_connected = False
         self.last_tick_time = "--:--:--"
         self._running = False
+        self.brain = NiftyBrain(cfg)
         self.sc_radar = ShortCoveringRadar(cfg, trader=trader, notifier=notifier)
         self.dhan_guard = DhanErrorGuard(cfg, trader=trader, notifier=notifier)
 
@@ -1120,6 +1122,58 @@ class SignalEngine:
         self.levels["day_trend_reason"] = t_rsn
         if (datetime.now(IST).timestamp() - getattr(self, "_last_oi_poll_ts", 0.0)) >= 60.0:
             threading.Thread(target=self._poll_option_chain_oi, daemon=True).start()
+        try:
+            if hasattr(self, "brain") and (bool(self.cfg.get("brain_watch_only", True)) or bool(self.cfg.get("auto_brain_mode", False))):
+                if self.cfg.get("db_path"):
+                    self.brain.hydrate_from_db(self.cfg["db_path"], td_ev, self.levels)
+                brain_snap = self.brain.update(spot, live_fut, self.levels, now_hm, td_ev, is_weekday=(now_dt.weekday() < 5))
+                self.levels["brain"] = brain_snap
+                self.levels["day_range_pts"] = brain_snap["day_range"]
+                self.levels["day_expected_pts"] = brain_snap["exp_range"]
+                self.levels["day_fuel_pct"] = brain_snap["fuel_pct"]
+                self.levels["day_trend_label"] = brain_snap["bias"] + " · " + brain_snap["action"]
+                self.levels["day_trend_tone"] = brain_snap["tone"]
+                self.levels["day_trend_reason"] = brain_snap["story"]
+                _watch_only = bool(self.cfg.get("brain_watch_only", True)) and not bool(self.cfg.get("auto_brain_mode", False))
+                if now_dt.weekday() < 5 and "09:15" <= now_hm <= "15:30":
+                    if self.brain.should_alert_shift():
+                        self.trader.log_event("BRAIN", f"[{'WATCH' if _watch_only else 'AUTO'}] {brain_snap['bias']} | {brain_snap['action']} @ {spot:.1f} — {brain_snap['story']}")
+                        if self.notifier and hasattr(self.notifier, "alert_brain_shift"):
+                            self.notifier.alert_brain_shift(
+                                brain_snap["bias"], brain_snap["action"], spot, brain_snap["story"],
+                                brain_snap["fuel_pct"], brain_snap["room_up"], brain_snap["room_dn"],
+                                brain_snap["next_res"], brain_snap["next_sup"],
+                                co_pilot=bool(self.cfg.get("brain_co_pilot_only", True)),
+                                watch_only=_watch_only,
+                            )
+                    if _watch_only:
+                        _sp_hist = list(self.hist_candles.get("NIFTY_SPOT") or [])
+                        _wsig = self.brain.check_entry_signal(spot, live_fut, atm_ce, atm_pe, erz_ce, erz_pe, self.levels, _sp_hist, now_hm)
+                        if _wsig:
+                            _wside, _wot, _wsetup = _wsig
+                            _inst_map = self.levels.get("instruments") or {}
+                            _wkey = f"{str(self.cfg.get('brain_exec_leg', 'ERZ')).upper()}_{_wot}"
+                            _winst = _inst_map.get(_wkey) or _inst_map.get(f"ATM_{_wot}") or {}
+                            _wltp = float(self.prices.get(_wkey) or self.prices.get(f"ATM_{_wot}") or 0.0)
+                            _wstrike = int(_winst.get("strike") or 0)
+                            if _wstrike > 0 and _wltp > 0:
+                                _srec = self.brain.record_shadow_call(
+                                    _wside, _wot, _wstrike, _wltp, spot, _wsetup,
+                                    now_dt.timestamp(), now_dt.strftime("%H:%M:%S"),
+                                )
+                                if _srec:
+                                    self.levels["brain"] = self.brain.to_dict()
+                                    self.trader.log_event(
+                                        "BRAIN-WATCH",
+                                        f"[WATCH ONLY] Would {_wside} {_wstrike} {_wot} @ {_wltp:.2f} | {_wsetup} | Spot {spot:.1f} | Fuel {_srec['fuel_pct']:.0f}% | Room {_srec['room_pts']:.0f}pt",
+                                    )
+                                    if self.notifier and hasattr(self.notifier, "alert_brain_watch_call"):
+                                        self.notifier.alert_brain_watch_call(
+                                            _wside, _wstrike, _wot, _wltp, spot, _wsetup,
+                                            _srec["fuel_pct"], _srec["room_pts"], _srec["wall"],
+                                        )
+        except Exception as _be:
+            self.trader.log_event("WARN", f"NiftyBrain watch error: {_be}")
         if bool(self.cfg.get("erz_edge_only_mode", True)):
             self._evaluate_erz_edge_only(spot, live_fut, atm_ce, atm_pe, erz_ce, erz_pe, open_trade)
             return
@@ -1761,5 +1815,6 @@ class SignalEngine:
             "manual_net_pnl": round(manual_realized + manual_unrealized, 2),
             "dhan_health": self.dhan_guard.to_dict() if hasattr(self, "dhan_guard") else {"state": "OK"},
             "short_covering": self.sc_radar.to_dict() if hasattr(self, "sc_radar") else None,
+            "brain": self.brain.to_dict() if hasattr(self, "brain") else None,
             "logs": self.trader.get_recent_logs(25),
         }
