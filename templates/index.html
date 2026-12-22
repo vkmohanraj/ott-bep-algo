@@ -927,6 +927,28 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
         const wEl = document.getElementById('dayWallShiftVal');
         wEl.textContent = wsTxt;
         wEl.style.color = wsTxt.includes('PUT WALL UP') || wsTxt.includes('CALL WALL UP') ? 'var(--green)' : (wsTxt.includes('DN') ? 'var(--red)' : 'var(--text)');
+        const DH = d.dhan_health;
+        const dhBan = document.getElementById('dhanHealthBanner');
+        if (dhBan) {
+          if (DH && DH.state && DH.state !== 'OK') {
+            dhBan.style.display = 'block';
+            const isAuth = (DH.state === 'AUTH_PAUSED' || DH.state === 'SUB_INVALID');
+            dhBan.style.borderLeftColor = isAuth ? 'var(--red)' : 'var(--amber)';
+            dhBan.style.background = isAuth ? 'rgba(239,68,68,0.12)' : 'rgba(245,158,11,0.12)';
+            const bdg = document.getElementById('dhanHealthBadge');
+            const msg = document.getElementById('dhanHealthMsg');
+            if (bdg) {
+              bdg.textContent = `${DH.state}${DH.code ? ' · ' + DH.code : ''}`;
+              bdg.className = 'badge ' + (isAuth ? 'bg-red' : 'bg-amber');
+            }
+            if (msg) {
+              const cd = Number(DH.backoff_sec || 0) > 0 ? ` (resuming in ${DH.backoff_sec}s)` : '';
+              msg.textContent = (DH.message || 'Feed paused') + cd;
+            }
+          } else {
+            dhBan.style.display = 'none';
+          }
+        }
       }
 
     const oiEl = document.getElementById('oiBox');
