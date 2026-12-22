@@ -7,10 +7,12 @@ IST = ZoneInfo("Asia/Kolkata")
 
 class ShortCoveringRadar:
     """
-    Live per-strike OI unwinding & short-covering detector for NIFTY 50 options.
+    Live per-strike OI unwinding & short-covering detector for NIFTY 50 options (v2 — post Dec-22 calibration).
     Piggybacks on the existing 60-second DhanHQ v2 /v2/optionchain poll (0 extra API calls).
-    Tracks 5m and 15m rolling OI, LTP, and Volume changes across the 5 strikes around live ATM
-    (ATM - 100 to ATM + 100) to detect trapped Call/Put writers covering in real time.
+    v2 Fixes:
+      - Never fires a squeeze if 15m OI at that strike is positive (requires strictly negative 15m OI).
+      - Requires strictly positive net opposite-side OI across core ATM +/- 50 strikes.
+      - Consistent Spot direction guard + clean Telegram filter (HIGH or >= 5% unwind MODERATE).
     """
 
     def __init__(self, cfg: dict, trader=None, notifier=None):
@@ -105,7 +107,6 @@ class ShortCoveringRadar:
         if not parsed:
             return self.to_dict()
 
-        # Append snapshot (avoid duplicate sub-30s appends on forced reloads)
         if not self.history or (now_ts - self.history[-1]["ts"]) >= 30.0:
             self.history.append({"ts": now_ts, "hm": now_hm, "spot": round(spot, 2), "strikes": parsed})
         else:
@@ -115,7 +116,6 @@ class ShortCoveringRadar:
         base_5m = self._pick_baseline(now_ts, target_sec=300.0, min_sec=180.0, max_sec=450.0)
         base_15m = self._pick_baseline(now_ts, target_sec=900.0, min_sec=540.0, max_sec=1260.0)
 
-        # Primary lookback window: prefer 15m once warmed up, else fall back to 5m
         primary_base = base_15m or base_5m
         self.window_label = "15m" if base_15m else ("5m" if base_5m else "0m")
 
@@ -124,7 +124,6 @@ class ShortCoveringRadar:
 
         focus_strikes = [live_atm - 100, live_atm - 50, live_atm, live_atm + 50, live_atm + 100]
         min_oi_base = int(self.cfg.get("sc_min_strike_oi", 150000))
-        # Tighter thresholds on expiry day because unwinding happens much faster
         unwind_15m_pct = float(self.cfg.get("sc_unwind_15m_pct", -3.0 if is_expiry else -3.5))
         unwind_5m_pct = float(self.cfg.get("sc_unwind_5m_pct", -2.0 if is_expiry else -2.5))
         build_pct = float(self.cfg.get("sc_opp_build_pct", 2.0))
@@ -164,24 +163,28 @@ class ShortCoveringRadar:
                 net_ce_delta += ce_delta
                 net_pe_delta += pe_delta
 
-            # Classify strike flow
-            ce_unwinding = (
-                ((ce_15m_pct is not None and ce_15m_pct <= unwind_15m_pct)
-                 or (ce_5m_pct is not None and ce_5m_pct <= unwind_5m_pct))
-                and ce_ltp_chg > 0.0
+            # Fix 4: Strictly require negative primary-window OI (never classify positive 15m OI as unwinding!)
+            ce_15m_neg_ok = (ce_15m_pct is not None and ce_15m_pct <= unwind_15m_pct)
+            ce_5m_neg_ok = (
+                ce_5m_pct is not None and ce_5m_pct <= unwind_5m_pct
+                and (ce_15m_pct is None or ce_15m_pct <= -0.5)
             )
-            pe_unwinding = (
-                ((pe_15m_pct is not None and pe_15m_pct <= unwind_15m_pct)
-                 or (pe_5m_pct is not None and pe_5m_pct <= unwind_5m_pct))
-                and pe_ltp_chg > 0.0
+            ce_unwinding = (ce_15m_neg_ok or ce_5m_neg_ok) and (ce_delta < 0) and (ce_ltp_chg > 0.0)
+
+            pe_15m_neg_ok = (pe_15m_pct is not None and pe_15m_pct <= unwind_15m_pct)
+            pe_5m_neg_ok = (
+                pe_5m_pct is not None and pe_5m_pct <= unwind_5m_pct
+                and (pe_15m_pct is None or pe_15m_pct <= -0.5)
             )
+            pe_unwinding = (pe_15m_neg_ok or pe_5m_neg_ok) and (pe_delta < 0) and (pe_ltp_chg > 0.0)
+
             pe_building = (
                 (pe_15m_pct is not None and pe_15m_pct >= build_pct)
-                or (pe_5m_pct is not None and pe_5m_pct >= build_pct)
+                or (pe_5m_pct is not None and pe_5m_pct >= build_pct and (pe_15m_pct is None or pe_15m_pct > 0.0))
             )
             ce_building = (
                 (ce_15m_pct is not None and ce_15m_pct >= build_pct)
-                or (ce_5m_pct is not None and ce_5m_pct >= build_pct)
+                or (ce_5m_pct is not None and ce_5m_pct >= build_pct and (ce_15m_pct is None or ce_15m_pct > 0.0))
             )
 
             tag = "QUIET"
@@ -231,7 +234,6 @@ class ShortCoveringRadar:
 
         self.strikes = rows
 
-        # Warming up until at least a 5m baseline exists
         if primary_base is None:
             self.state = "WARMING_UP"
             self.tone = "amber"
@@ -242,12 +244,13 @@ class ShortCoveringRadar:
             self.summary = f"Warming up strike OI radar ({mins_have}/4 min collected around ATM {live_atm})..."
             return self.to_dict()
 
-        spot_up_ok = (self.spot_15m_chg >= spot_15m_min) or (self.spot_5m_chg >= spot_5m_min)
-        spot_dn_ok = (self.spot_15m_chg <= -spot_15m_min) or (self.spot_5m_chg <= -spot_5m_min)
-        pe_support_ok = pe_build_hit or (net_pe_delta > 0)
-        ce_resist_ok = ce_build_hit or (net_ce_delta > 0)
+        # Fix 5: Consistent Spot direction + strictly positive net opposite-side OI across core strikes
+        spot_up_ok = (self.spot_15m_chg >= spot_15m_min) or (self.spot_5m_chg >= spot_5m_min and self.spot_15m_chg >= 5.0)
+        spot_dn_ok = (self.spot_15m_chg <= -spot_15m_min) or (self.spot_5m_chg <= -spot_5m_min and self.spot_15m_chg <= -5.0)
+        min_net_opp = int(self.cfg.get("sc_min_net_opp_oi", 200000))  # >= +2.0L net opposite writing
+        pe_support_ok = (net_pe_delta >= min_net_opp) and (pe_build_hit or net_pe_delta >= 500000)
+        ce_resist_ok = (net_ce_delta >= min_net_opp) and (ce_build_hit or net_ce_delta >= 500000)
 
-        # Pick strongest unwinding strike on each side
         ce_best = min(ce_unwinds, key=lambda r: (r["ce_15m_pct"] if r["ce_15m_pct"] is not None else 0.0)) if ce_unwinds else None
         pe_best = min(pe_unwinds, key=lambda r: (r["pe_15m_pct"] if r["pe_15m_pct"] is not None else 0.0)) if pe_unwinds else None
 
@@ -264,7 +267,7 @@ class ShortCoveringRadar:
                 f"({ce_best['ce_delta_lakh']:+.1f}L, LTP ₹{ce_best['ce_ltp']} {ce_best['ce_ltp_chg']:+.1f}) | "
                 f"PE writers adding ({net_pe_delta/1e5:+.1f}L) | Spot {self.spot_15m_chg:+.1f} pts ({self.window_label})"
             )
-            self._maybe_alert("CE_SQUEEZE", ce_best, spot, now_ts, now_hm, is_weekday)
+            self._maybe_alert("CE_SQUEEZE", ce_best, spot, drop_pct, spot_15m_min, now_ts, now_hm, is_weekday)
         elif pe_best and spot_dn_ok and ce_resist_ok:
             self.state = "PE_SQUEEZE"
             self.tone = "red"
@@ -278,7 +281,7 @@ class ShortCoveringRadar:
                 f"({pe_best['pe_delta_lakh']:+.1f}L, LTP ₹{pe_best['pe_ltp']} {pe_best['pe_ltp_chg']:+.1f}) | "
                 f"CE writers adding ({net_ce_delta/1e5:+.1f}L) | Spot {self.spot_15m_chg:+.1f} pts ({self.window_label})"
             )
-            self._maybe_alert("PE_SQUEEZE", pe_best, spot, now_ts, now_hm, is_weekday)
+            self._maybe_alert("PE_SQUEEZE", pe_best, spot, drop_pct, spot_15m_min, now_ts, now_hm, is_weekday)
         elif ce_best:
             self.state = "WATCH_CE_SQUEEZE"
             self.tone = "green"
@@ -288,7 +291,7 @@ class ShortCoveringRadar:
             drop_pct = ce_best["ce_15m_pct"] if ce_best["ce_15m_pct"] is not None else (ce_best["ce_5m_pct"] or 0.0)
             self.summary = (
                 f"Early CE unwinding at {ce_best['strike']} CE ({drop_pct:+.1f}% in {self.window_label}); "
-                f"waiting for stronger Spot ({self.spot_15m_chg:+.1f}pt) + Put writing confirmation."
+                f"waiting for stronger Spot ({self.spot_15m_chg:+.1f}pt) + Put writing confirmation ({net_pe_delta/1e5:+.1f}L)."
             )
         elif pe_best:
             self.state = "WATCH_PE_SQUEEZE"
@@ -299,7 +302,7 @@ class ShortCoveringRadar:
             drop_pct = pe_best["pe_15m_pct"] if pe_best["pe_15m_pct"] is not None else (pe_best["pe_5m_pct"] or 0.0)
             self.summary = (
                 f"Early PE unwinding at {pe_best['strike']} PE ({drop_pct:+.1f}% in {self.window_label}); "
-                f"waiting for stronger Spot ({self.spot_15m_chg:+.1f}pt) + Call writing confirmation."
+                f"waiting for stronger Spot ({self.spot_15m_chg:+.1f}pt) + Call writing confirmation ({net_ce_delta/1e5:+.1f}L)."
             )
         else:
             self.state = "NEUTRAL"
@@ -314,8 +317,25 @@ class ShortCoveringRadar:
 
         return self.to_dict()
 
-    def _maybe_alert(self, kind: str, row: dict, spot: float, now_ts: float, now_hm: str, is_weekday: bool):
+    def _maybe_alert(
+        self,
+        kind: str,
+        row: dict,
+        spot: float,
+        drop_pct: float,
+        spot_15m_min: float,
+        now_ts: float,
+        now_hm: str,
+        is_weekday: bool,
+    ):
         if not is_weekday or not ("09:20" <= now_hm <= "15:15"):
+            return
+        # Clean phone filter: send Telegram for HIGH squeezes, or MODERATE with >= 5% OI unwind + full 15m Spot move
+        tg_high_only = bool(self.cfg.get("sc_tg_high_only", False))
+        strong_mod = (drop_pct <= -5.0 and abs(self.spot_15m_chg) >= spot_15m_min)
+        if tg_high_only and self.strength != "HIGH":
+            return
+        if self.strength != "HIGH" and not strong_mod:
             return
         cooldown_sec = float(self.cfg.get("sc_alert_cooldown_sec", 600.0))
         if (now_ts - self.last_alert_ts.get(kind, 0.0)) < cooldown_sec:

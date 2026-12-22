@@ -1,4 +1,5 @@
 import sqlite3
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -7,12 +8,12 @@ IST = ZoneInfo("Asia/Kolkata")
 
 class NiftyBrain:
     """
-    Stateful day-narrative engine for NIFTY 50 options trading.
+    Stateful day-narrative engine for NIFTY 50 options trading (v2 — post Dec-22 calibration).
     Tracks four human-style checks using only existing app data:
-      1. Daily Fuel Tank (intraday spot range vs expected straddle_sum)
-      2. Opening Memory & Latched Day Thesis (TZ-/TZ+ bounces, OI turns, wall shifts)
-      3. Nearest Structural Walls (TZ, CPR R4/S4, BEP, Active Contract S&R)
-      4. Watch-Only Shadow Calls (read-only observation mode with zero trade impact)
+      1. Daily & Active-Leg Fuel Tank (prevents permanent 72% freeze on trend/expiry & reversal legs)
+      2. Opening Memory & Latched Day Thesis (TZ-/TZ+ bounces + intraday short-covering reversals)
+      3. Complete Structural Walls (TZ, CPR R4/S4, BEP, ALL AC S1-S3/R1-R3, live OI walls) with hysteresis
+      4. Watch-Only Shadow Calls & 120s same-bias alert cooldown (zero flip-flop spam, zero trade impact)
     """
 
     def __init__(self, cfg: dict):
@@ -30,6 +31,8 @@ class NiftyBrain:
         self.open_call_wall = 0
         self.ce_peak = 0.0
         self.pe_peak = 0.0
+        self.cpcr_min = 99.0
+        self.cpcr_max = 0.0
         self.touched_tz_lo = False
         self.touched_tz_hi = False
         self.day_bias = "NEUTRAL"  # NEUTRAL | BEAR_OPEN | BULL_OPEN | BULL_REVERSAL | BEAR_REVERSAL | BULL_TREND | BEAR_TREND
@@ -41,11 +44,14 @@ class NiftyBrain:
         self.next_res = 0.0
         self.next_sup = 0.0
         self.fuel_pct = 0.0
+        self.leg_fuel_pct = 0.0
         self.day_range = 0.0
         self.exp_range = 200.0
         self.allow_ce = False
         self.allow_pe = False
         self.last_alert_key = ""
+        self.last_alert_bias = ""
+        self.last_alert_ts = 0.0
         self.last_bar_id = None
         self.last_shadow = None
         self.last_shadow_ts = 0.0
@@ -53,9 +59,13 @@ class NiftyBrain:
         self.phase_history = []
         self.ce_hist = []
         self.pe_hist = []
+        self.spot_hist = []  # (hm, spot) for consolidation-base detection
+        self.rev_anchor_low = 0.0
+        self.rev_anchor_high = 0.0
+        self.leg_anchor_spot = 0.0
         self._last_oi_sig = None
 
-    def _extract_walls(self, levels: dict):
+    def _extract_walls(self, levels: dict, src: dict = None):
         tz_lo = float(levels.get("tz_low") or 0.0)
         tz_hi = float(levels.get("tz_high") or 0.0)
         bep_lo = float(levels.get("bep_lower") or 0.0)
@@ -65,14 +75,19 @@ class NiftyBrain:
         cpr = spot_meta.get("cpr") or {}
         act = spot_meta.get("active_levels") or {}
 
-        res_lvls = [tz_hi, float(cpr.get("r4") or 0.0), bep_hi]
-        for item in (act.get("res") or [])[:2]:
+        s_oi = src if src is not None else levels
+        cw = float(s_oi.get("oi_call_wall") or 0.0)
+        pw = float(s_oi.get("oi_put_wall") or 0.0)
+
+        # Include ALL AC R1-R3 / S1-S3 (no [:2] truncation) + live OI walls
+        res_lvls = [tz_hi, float(cpr.get("r4") or 0.0), bep_hi, cw]
+        for item in (act.get("res") or []):
             lv = float((item or {}).get("level") or 0.0)
             if lv > 0:
                 res_lvls.append(lv)
 
-        sup_lvls = [tz_lo, float(cpr.get("s4") or 0.0), bep_lo]
-        for item in (act.get("sup") or [])[:2]:
+        sup_lvls = [tz_lo, float(cpr.get("s4") or 0.0), bep_lo, pw]
+        for item in (act.get("sup") or []):
             lv = float((item or {}).get("level") or 0.0)
             if lv > 0:
                 sup_lvls.append(lv)
@@ -140,13 +155,13 @@ class NiftyBrain:
         if spot <= 0:
             return self.to_dict()
 
-        tz_lo, tz_hi, bep_lo, bep_hi, ceilings, floors = self._extract_walls(levels)
+        src = oi_override if oi_override is not None else levels
+        tz_lo, tz_hi, bep_lo, bep_hi, ceilings, floors = self._extract_walls(levels, src=src)
         atm = float(levels.get("atm_strike") or 0.0)
         is_expiry = (str(levels.get("expiry") or "") == trade_date)
         exp_rng = max(180.0, float(levels.get("straddle_sum") or levels.get("erz_total_range") or 240.0))
         self.exp_range = round(exp_rng, 1)
 
-        src = oi_override if oi_override is not None else levels
         pcr = float(src.get("oi_pcr") or 0.0)
         cpcr = float(src.get("oi_chg_pcr") or 0.0)
         ce_cr = float(src.get("oi_ce_chg_cr") or 0.0)
@@ -154,6 +169,16 @@ class NiftyBrain:
         net_oi = float(src.get("oi_net_diff_cr") if src.get("oi_net_diff_cr") is not None else round(pe_cr - ce_cr, 2))
         cw = int(src.get("oi_call_wall") or 0)
         pw = int(src.get("oi_put_wall") or 0)
+
+        sc = levels.get("short_covering") or {}
+        sc_state = str(sc.get("state") or "")
+        sc_strength = str(sc.get("strength") or "")
+        sc_ce_squeeze = (sc_state == "CE_SQUEEZE")
+        sc_pe_squeeze = (sc_state == "PE_SQUEEZE")
+        sc_ce_high = (sc_ce_squeeze and sc_strength == "HIGH")
+        sc_pe_high = (sc_pe_squeeze and sc_strength == "HIGH")
+
+        prev_action = self.action
 
         # Update intraday range & boundary memory during market hours
         if is_weekday and "09:15" <= now_hm <= "15:30":
@@ -172,69 +197,119 @@ class NiftyBrain:
             if self.open_call_wall == 0 and cw > 0:
                 self.open_call_wall = cw
 
+            if not self.spot_hist or self.spot_hist[-1][0] != now_hm:
+                self.spot_hist.append((now_hm, round(spot, 2)))
+                if len(self.spot_hist) > 90:
+                    self.spot_hist = self.spot_hist[-90:]
+
             oi_sig = (round(ce_cr, 2), round(pe_cr, 2), round(cpcr, 2))
             if oi_sig != self._last_oi_sig and (ce_cr != 0.0 or pe_cr != 0.0 or cpcr != 0.0):
                 self._last_oi_sig = oi_sig
                 self.ce_peak = max(self.ce_peak, ce_cr)
                 self.pe_peak = max(self.pe_peak, pe_cr)
+                if cpcr > 0:
+                    self.cpcr_min = min(self.cpcr_min, cpcr)
+                    self.cpcr_max = max(self.cpcr_max, cpcr)
                 self.ce_hist.append(ce_cr)
                 self.pe_hist.append(pe_cr)
                 if len(self.ce_hist) > 60:
                     self.ce_hist = self.ce_hist[-60:]
                     self.pe_hist = self.pe_hist[-60:]
 
-        # 1. Fuel & extension
+        # 1. Fuel & extension (day total + active-leg tracking)
         self.day_range = round(self.day_high - self.day_low, 1) if (self.day_high > 0 and self.day_low > 0) else 0.0
         self.fuel_pct = round((self.day_range / exp_rng) * 100.0, 1) if exp_rng > 0 else 0.0
         from_low = round(spot - self.day_low, 1) if self.day_low > 0 else 0.0
         from_high = round(self.day_high - spot, 1) if self.day_high > 0 else 0.0
 
-        # 2. Nearest structural ceiling / floor
-        self.next_res = next((lv for lv in ceilings if lv > spot + 5.0), bep_hi if bep_hi > spot else round(spot + 100.0, 1))
-        self.next_sup = next((lv for lv in floors if lv < spot - 5.0), bep_lo if 0 < bep_lo < spot else round(spot - 100.0, 1))
+        # Detect 45-min consolidation base (resets trend-leg exhaustion after sideways digestion)
+        if len(self.spot_hist) >= 35:
+            win_spots = [p for _, p in self.spot_hist[-40:]]
+            if (max(win_spots) - min(win_spots)) <= 50.0:
+                self.leg_anchor_spot = round(sum(win_spots[-10:]) / len(win_spots[-10:]), 1)
+
+        # 2. Nearest structural ceiling / floor (uses all AC S1-S3/R1-R3 + OI walls + hysteresis)
+        # Small 3pt clearance prevents skipping a wall while Spot is right at it
+        cand_res = next((lv for lv in ceilings if lv > spot + 3.0), None)
+        cand_sup = next((lv for lv in floors if lv < spot - 3.0), None)
+        self.next_res = cand_res if cand_res is not None else (bep_hi if bep_hi > spot else round(spot + 100.0, 1))
+        self.next_sup = cand_sup if cand_sup is not None else (bep_lo if 0 < bep_lo < spot else round(spot - 100.0, 1))
         self.room_up = round(max(0.0, self.next_res - spot), 1)
         self.room_dn = round(max(0.0, spot - self.next_sup), 1)
 
-        # 3. Latched Day Thesis (symmetric Bull & Bear, with hysteresis)
+        # 3. Latched Day Thesis (symmetric Bull & Bear, with intraday short-covering reversal)
         has_oi = (pcr != 0.0 or cpcr != 0.0 or ce_cr != 0.0 or pe_cr != 0.0)
-        ce_unwound = (self.ce_peak >= 2.5 and (self.ce_peak - ce_cr) >= 0.40)
-        pe_unwound = (self.pe_peak >= 2.5 and (self.pe_peak - pe_cr) >= 0.40)
+        ce_unwind_amt = round(self.ce_peak - ce_cr, 2)
+        pe_unwind_amt = round(self.pe_peak - pe_cr, 2)
+        ce_unwound = (self.ce_peak >= 2.5 and ce_unwind_amt >= 0.40)
+        pe_unwound = (self.pe_peak >= 2.5 and pe_unwind_amt >= 0.40)
+        heavy_ce_unwind = (ce_unwind_amt >= 1.50) or (self.ce_peak >= 2.5 and (ce_unwind_amt / max(0.1, self.ce_peak)) >= 0.12)
+        heavy_pe_unwind = (pe_unwind_amt >= 1.50) or (self.pe_peak >= 2.5 and (pe_unwind_amt / max(0.1, self.pe_peak)) >= 0.12)
         pw_up = (self.open_put_wall > 0 and pw > self.open_put_wall)
         cw_dn = (self.open_call_wall > 0 and 0 < cw < self.open_call_wall)
 
         if now_hm >= "09:18" and has_oi:
-            # 1) Structural invalidation of existing latched thesis
-            if self.day_bias == "BULL_TREND":
-                if (atm > 0 and spot < atm - 25.0) and cpcr < 0.90:
-                    self.day_bias = "NEUTRAL"
-            elif self.day_bias == "BEAR_TREND":
-                if (atm > 0 and spot > atm + 25.0) and cpcr > 1.15:
-                    self.day_bias = "NEUTRAL"
-            elif self.day_bias == "BULL_REVERSAL":
-                if tz_lo > 0 and spot < tz_lo - 15.0 and cpcr < 0.60 and not ce_unwound:
-                    self.day_bias = "BEAR_OPEN"
-            elif self.day_bias == "BEAR_REVERSAL":
-                if tz_hi > 0 and spot > tz_hi + 15.0 and cpcr > 1.45 and not pe_unwound:
-                    self.day_bias = "BULL_OPEN"
-
-            # 2) Structural TZ-/TZ+ Reversal Turn (requires opposite writers unwinding + not fighting extreme PCR)
             ce_rising = (len(self.ce_hist) >= 4 and (ce_cr - min(self.ce_hist[-4:])) >= 0.25)
             pe_rising = (len(self.pe_hist) >= 4 and (pe_cr - min(self.pe_hist[-4:])) >= 0.25)
+            cpcr_turned_up = (self.cpcr_min < 90.0 and cpcr >= self.cpcr_min + 0.25)
+            cpcr_turned_dn = (self.cpcr_max > 0.0 and cpcr > 0 and cpcr <= self.cpcr_max - 0.25)
+
+            # 1) Structural invalidation of existing latched thesis (works even far from morning ATM/TZ)
+            if self.day_bias == "BULL_TREND":
+                if ((atm > 0 and spot < atm - 25.0) and cpcr < 0.90) or (from_high >= 55.0 and heavy_pe_unwind and cpcr <= 0.95):
+                    self.day_bias = "NEUTRAL"
+            elif self.day_bias == "BEAR_TREND":
+                if ((atm > 0 and spot > atm + 25.0) and cpcr > 1.15) or (from_low >= 55.0 and heavy_ce_unwind and cpcr >= 1.05):
+                    self.day_bias = "NEUTRAL"
+            elif self.day_bias == "BULL_REVERSAL":
+                broke_rev_low = (self.rev_anchor_low > 0 and spot < self.rev_anchor_low - 15.0)
+                if (broke_rev_low or (self.rev_anchor_low <= 0 and tz_lo > 0 and spot < tz_lo - 15.0)) and cpcr < 0.60 and not ce_unwound:
+                    self.day_bias = "BEAR_OPEN"
+            elif self.day_bias == "BEAR_REVERSAL":
+                broke_rev_hi = (self.rev_anchor_high > 0 and spot > self.rev_anchor_high + 15.0)
+                if (broke_rev_hi or (self.rev_anchor_high <= 0 and tz_hi > 0 and spot > tz_hi + 15.0)) and cpcr > 1.45 and not pe_unwound:
+                    self.day_bias = "BULL_OPEN"
+
+            # 2a) Morning TZ-/TZ+ Reversal Turn
             rev_buf = 20.0 if is_expiry else 30.0
             rev_ext = 35.0 if is_expiry else 45.0
             if self.day_bias in ("NEUTRAL", "BEAR_OPEN", "BEAR_TREND"):
-                if self.touched_tz_lo and tz_lo > 0 and spot >= tz_lo + rev_buf and from_low >= rev_ext and ce_unwound and (pw_up or (pe_cr >= 2.5 and pe_rising)):
+                tz_bull_rev = (
+                    self.touched_tz_lo and tz_lo > 0 and spot >= tz_lo + rev_buf
+                    and from_low >= rev_ext and ce_unwound and (pw_up or (pe_cr >= 2.5 and pe_rising))
+                )
+                # 2b) Intraday Exhaustion / Short-Covering Bull Reversal (works even 300+ pts below morning ATM!)
+                intraday_bull_rev = (
+                    from_low >= (40.0 if is_expiry else 50.0)
+                    and heavy_ce_unwind
+                    and (sc_ce_squeeze or (cpcr_turned_up and (pe_rising or pw_up)) or (cpcr >= 1.05 and pe_cr > ce_cr))
+                )
+                if tz_bull_rev or intraday_bull_rev:
                     self.day_bias = "BULL_REVERSAL"
+                    self.rev_anchor_low = self.day_low
+
             if self.day_bias in ("NEUTRAL", "BULL_OPEN", "BULL_TREND"):
                 not_extreme_bull = (cpcr < 1.50 or cw_dn)
-                if self.touched_tz_hi and tz_hi > 0 and spot <= tz_hi - rev_buf and from_high >= rev_ext and pe_unwound and not_extreme_bull and (cw_dn or (ce_cr >= 2.5 and ce_rising)):
+                tz_bear_rev = (
+                    self.touched_tz_hi and tz_hi > 0 and spot <= tz_hi - rev_buf
+                    and from_high >= rev_ext and pe_unwound and not_extreme_bull and (cw_dn or (ce_cr >= 2.5 and ce_rising))
+                )
+                intraday_bear_rev = (
+                    from_high >= (40.0 if is_expiry else 50.0)
+                    and heavy_pe_unwind
+                    and (sc_pe_squeeze or (cpcr_turned_dn and (ce_rising or cw_dn)) or (0 < cpcr <= 0.95 and ce_cr > pe_cr))
+                )
+                if tz_bear_rev or intraday_bear_rev:
                     self.day_bias = "BEAR_REVERSAL"
+                    self.rev_anchor_high = self.day_high
 
-            # 3) Confirmed Trend Continuation
-            if cpcr >= 1.35 and pe_cr > ce_cr and (atm <= 0 or spot > atm) and not pe_unwound and self.day_bias != "BEAR_REVERSAL":
-                self.day_bias = "BULL_TREND"
-            elif 0 < cpcr <= 0.70 and ce_cr > pe_cr and (atm <= 0 or spot < atm) and not ce_unwound and self.day_bias != "BULL_REVERSAL":
-                self.day_bias = "BEAR_TREND"
+            # 3) Confirmed Trend Continuation (also upgrades a matured reversal into trend)
+            if cpcr >= 1.35 and pe_cr > ce_cr and not pe_unwound and self.day_bias != "BEAR_REVERSAL":
+                if (atm <= 0 or spot > atm) or (self.day_bias == "BULL_REVERSAL" and from_low >= 80.0):
+                    self.day_bias = "BULL_TREND"
+            elif 0 < cpcr <= 0.70 and ce_cr > pe_cr and not ce_unwound and self.day_bias != "BULL_REVERSAL":
+                if (atm <= 0 or spot < atm) or (self.day_bias == "BEAR_REVERSAL" and from_high >= 80.0):
+                    self.day_bias = "BEAR_TREND"
 
             # 4) Early opening directional latch
             if self.day_bias == "NEUTRAL" and self.day_open > 0:
@@ -243,11 +318,32 @@ class NiftyBrain:
                 elif cpcr >= 1.45 and pe_cr >= ce_cr + 1.5 and spot >= self.day_open + 35.0 and not pe_unwound:
                     self.day_bias = "BULL_OPEN"
 
-        # 4. Location, Fuel & Action Verdict
-        max_fuel = float(self.cfg.get("brain_max_fuel_pct", 72.0))
+        # 4. Location, Dynamic Fuel & Action Verdict (with 10pt hysteresis around walls)
+        base_max_fuel = float(self.cfg.get("brain_max_fuel_pct", 72.0))
+        trend_max_fuel = float(self.cfg.get("brain_trend_max_fuel_pct", 135.0))
         default_room = 30.0 if is_expiry else 40.0
         min_room = float(self.cfg.get("brain_min_room_pts", default_room))
+        hyst = float(self.cfg.get("brain_wall_hysteresis_pts", 10.0))
         roof_band = 25.0 if is_expiry else 35.0
+
+        # Active-leg fuel prevents permanent 72% freeze on reversals or post-consolidation legs
+        if self.day_bias == "BULL_REVERSAL":
+            self.leg_fuel_pct = round((from_low / exp_rng) * 100.0, 1) if exp_rng > 0 else self.fuel_pct
+        elif self.day_bias == "BEAR_REVERSAL":
+            self.leg_fuel_pct = round((from_high / exp_rng) * 100.0, 1) if exp_rng > 0 else self.fuel_pct
+        elif self.leg_anchor_spot > 0:
+            self.leg_fuel_pct = round((abs(spot - self.leg_anchor_spot) / exp_rng) * 100.0, 1) if exp_rng > 0 else self.fuel_pct
+        else:
+            self.leg_fuel_pct = self.fuel_pct
+
+        bull_momentum_override = (cpcr >= 1.65 and net_oi >= 3.0) or sc_ce_high
+        bear_momentum_override = (0 < cpcr <= 0.45 and net_oi <= -3.0) or sc_pe_high
+        eff_bull_fuel_cap = trend_max_fuel if bull_momentum_override else base_max_fuel
+        eff_bear_fuel_cap = trend_max_fuel if bear_momentum_override else base_max_fuel
+
+        # Hysteresis thresholds so Spot jiggling 0.5pt across a wall never flip-flops
+        req_room_up = (min_room + hyst) if prev_action == "NO_CHASE_ROOF" else min_room
+        req_room_dn = (min_room + hyst) if prev_action == "NO_CHASE_FLOOR" else min_room
 
         self.allow_ce = False
         self.allow_pe = False
@@ -262,44 +358,51 @@ class NiftyBrain:
             self.story = f"Opening 5m discovery (Spot {spot:.0f} | TZ {tz_lo:.0f}–{tz_hi:.0f}). Observing where early range sets."
         elif self.day_bias == "BULL_REVERSAL":
             self.tone = "green"
-            if self.room_up >= min_room and self.fuel_pct < max_fuel:
+            fuel_ok = (self.leg_fuel_pct < eff_bull_fuel_cap)
+            if self.room_up >= req_room_up and fuel_ok:
                 self.action = "PRIME_CE_ZONE"
                 self.allow_ce = True
+                sq_note = " + CE Squeeze" if sc_ce_squeeze else ""
                 self.story = (
-                    f"TZ- ({self.day_low:.0f}) held! Calls unwinding ({self.ce_peak:.2f}→{ce_cr:.2f}Cr)"
-                    f"{f', PW ↑{pw}' if pw_up else ''}. {self.room_up:.0f}pts open road to {self.next_res:.0f} (Fuel {self.fuel_pct:.0f}%)."
+                    f"Low ({self.day_low:.0f}) held! Calls unwinding ({self.ce_peak:.2f}→{ce_cr:.2f}Cr)"
+                    f"{f', PW ↑{pw}' if pw_up else ''}{sq_note}. {self.room_up:.0f}pts road to {self.next_res:.0f} "
+                    f"(Leg Fuel {self.leg_fuel_pct:.0f}% | Day {self.fuel_pct:.0f}%)."
                 )
             else:
-                self.action = "NO_CHASE_ROOF"
+                self.action = "NO_CHASE_ROOF" if self.room_up < req_room_up else "FUEL_SPENT_TRAIL_ONLY"
                 self.story = (
-                    f"Bull reversal nearing {self.next_res:.0f} wall (room {self.room_up:.0f}pts, Fuel {self.fuel_pct:.0f}%). "
+                    f"Bull reversal nearing {self.next_res:.0f} wall (room {self.room_up:.0f}pts, Leg Fuel {self.leg_fuel_pct:.0f}%). "
                     f"Hold/trail CE; PE blocked."
                 )
         elif self.day_bias == "BEAR_REVERSAL":
             self.tone = "red"
-            if self.room_dn >= min_room and self.fuel_pct < max_fuel:
+            fuel_ok = (self.leg_fuel_pct < eff_bear_fuel_cap)
+            if self.room_dn >= req_room_dn and fuel_ok:
                 self.action = "PRIME_PE_ZONE"
                 self.allow_pe = True
+                sq_note = " + PE Squeeze" if sc_pe_squeeze else ""
                 self.story = (
-                    f"TZ+ ({self.day_high:.0f}) rejected! Puts unwinding ({self.pe_peak:.2f}→{pe_cr:.2f}Cr)"
-                    f"{f', CW ↓{cw}' if cw_dn else ''}. {self.room_dn:.0f}pts open road to {self.next_sup:.0f} (Fuel {self.fuel_pct:.0f}%)."
+                    f"High ({self.day_high:.0f}) rejected! Puts unwinding ({self.pe_peak:.2f}→{pe_cr:.2f}Cr)"
+                    f"{f', CW ↓{cw}' if cw_dn else ''}{sq_note}. {self.room_dn:.0f}pts road to {self.next_sup:.0f} "
+                    f"(Leg Fuel {self.leg_fuel_pct:.0f}% | Day {self.fuel_pct:.0f}%)."
                 )
             else:
-                self.action = "NO_CHASE_FLOOR"
+                self.action = "NO_CHASE_FLOOR" if self.room_dn < req_room_dn else "FUEL_SPENT_TRAIL_ONLY"
                 self.story = (
-                    f"Bear reversal nearing {self.next_sup:.0f} floor (room {self.room_dn:.0f}pts, Fuel {self.fuel_pct:.0f}%). "
+                    f"Bear reversal nearing {self.next_sup:.0f} floor (room {self.room_dn:.0f}pts, Leg Fuel {self.leg_fuel_pct:.0f}%). "
                     f"Hold/trail PE; CE blocked."
                 )
         elif self.day_bias in ("BULL_TREND", "BULL_OPEN"):
             self.tone = "green"
             at_roof = (tz_hi > 0 and (tz_hi - roof_band) <= spot <= (tz_hi + 12.0))
-            if self.fuel_pct >= max_fuel:
+            active_fuel = min(self.fuel_pct, self.leg_fuel_pct) if self.leg_anchor_spot > 0 else self.fuel_pct
+            if active_fuel >= eff_bull_fuel_cap:
                 self.action = "FUEL_SPENT_TRAIL_ONLY"
                 self.story = (
-                    f"Bull trend (Chg-PCR {cpcr:.2f}, Puts {net_oi:+.2f}Cr), but {self.fuel_pct:.0f}% daily fuel spent "
+                    f"Bull trend (Chg-PCR {cpcr:.2f}, Puts {net_oi:+.2f}Cr), but {active_fuel:.0f}% fuel spent "
                     f"({from_low:.0f}pts off low). Trail CE only; PE blocked."
                 )
-            elif at_roof or self.room_up < min_room:
+            elif at_roof or self.room_up < req_room_up:
                 self.action = "NO_CHASE_ROOF"
                 self.story = (
                     f"Bull trend (Chg-PCR {cpcr:.2f}), BUT {from_low:.0f}pts off low & only {self.room_up:.0f}pts below "
@@ -308,20 +411,22 @@ class NiftyBrain:
             else:
                 self.action = "CE_DIP_ZONE" if self.day_bias == "BULL_TREND" else "PRIME_CE_ZONE"
                 self.allow_ce = True
+                ov_note = " [Trend Override]" if (self.fuel_pct >= base_max_fuel and bull_momentum_override) else ""
                 self.story = (
-                    f"Bullish alignment (Chg-PCR {cpcr:.2f}, Puts {net_oi:+.2f}Cr) with {self.room_up:.0f}pts room to "
-                    f"{self.next_res:.0f} (Fuel {self.fuel_pct:.0f}%). CE allowed; PE blocked."
+                    f"Bullish alignment (Chg-PCR {cpcr:.2f}, Puts {net_oi:+.2f}Cr){ov_note} with {self.room_up:.0f}pts room to "
+                    f"{self.next_res:.0f} (Fuel {active_fuel:.0f}%). CE allowed; PE blocked."
                 )
         elif self.day_bias in ("BEAR_TREND", "BEAR_OPEN"):
             self.tone = "red"
             at_floor = (tz_lo > 0 and (tz_lo - 12.0) <= spot <= (tz_lo + roof_band))
-            if self.fuel_pct >= max_fuel:
+            active_fuel = min(self.fuel_pct, self.leg_fuel_pct) if self.leg_anchor_spot > 0 else self.fuel_pct
+            if active_fuel >= eff_bear_fuel_cap:
                 self.action = "FUEL_SPENT_TRAIL_ONLY"
                 self.story = (
-                    f"Bear trend (Chg-PCR {cpcr:.2f}, Calls {abs(net_oi):.2f}Cr ahead), but {self.fuel_pct:.0f}% daily fuel spent "
+                    f"Bear trend (Chg-PCR {cpcr:.2f}, Calls {abs(net_oi):.2f}Cr ahead), but {active_fuel:.0f}% fuel spent "
                     f"({from_high:.0f}pts off high). Trail PE only; CE blocked."
                 )
-            elif at_floor or self.room_dn < min_room:
+            elif at_floor or self.room_dn < req_room_dn:
                 self.action = "NO_CHASE_FLOOR"
                 self.story = (
                     f"Bearish flow (Chg-PCR {cpcr:.2f}), BUT {from_high:.0f}pts off high & sitting near {self.next_sup:.0f} floor "
@@ -330,9 +435,10 @@ class NiftyBrain:
             else:
                 self.action = "PE_RALLY_ZONE" if self.day_bias == "BEAR_TREND" else "PRIME_PE_ZONE"
                 self.allow_pe = True
+                ov_note = " [Trend Override]" if (self.fuel_pct >= base_max_fuel and bear_momentum_override) else ""
                 self.story = (
-                    f"Bearish alignment (Chg-PCR {cpcr:.2f}, Calls {abs(net_oi):.2f}Cr ahead) with {self.room_dn:.0f}pts room to "
-                    f"{self.next_sup:.0f} (Fuel {self.fuel_pct:.0f}%). PE allowed; CE blocked."
+                    f"Bearish alignment (Chg-PCR {cpcr:.2f}, Calls {abs(net_oi):.2f}Cr ahead){ov_note} with {self.room_dn:.0f}pts room to "
+                    f"{self.next_sup:.0f} (Fuel {active_fuel:.0f}%). PE allowed; CE blocked."
                 )
         else:
             self.tone = "amber"
@@ -358,13 +464,21 @@ class NiftyBrain:
 
         return self.to_dict()
 
-    def should_alert_shift(self) -> bool:
+    def should_alert_shift(self, now_ts: float = None) -> bool:
         if self.action in ("WAITING_OI", "WATCH_OPEN", "WAIT_STRUCTURE"):
             return False
         key = f"{self.day_bias}|{self.action}"
         if key == self.last_alert_key:
             return False
+        now = float(now_ts if now_ts is not None else time.time())
+        cooldown = float(self.cfg.get("brain_alert_cooldown_sec", 120.0))
+        # Always allow instant alert when main directional bias changes; throttle same-bias sub-action toggles
+        bias_changed = (self.day_bias != self.last_alert_bias)
+        if not bias_changed and (now - self.last_alert_ts) < cooldown:
+            return False
         self.last_alert_key = key
+        self.last_alert_bias = self.day_bias
+        self.last_alert_ts = now
         return True
 
     def check_entry_signal(
@@ -385,7 +499,7 @@ class NiftyBrain:
         Returns (side, opt_type, setup_reason) or None.
         """
         start_hm = str(self.cfg.get("brain_trade_start", "09:20"))
-        end_hm = str(self.cfg.get("brain_trade_end", "14:15"))
+        end_hm = str(self.cfg.get("brain_trade_end", "14:45"))
         if not (start_hm <= now_hm <= end_hm):
             return None
         if not (self.allow_ce or self.allow_pe):
@@ -411,21 +525,25 @@ class NiftyBrain:
         mid_p = float(levels.get("straddle_mid") or 0.0)
         ce_iv = float(levels.get("prev_erz_ce_iv") or levels.get("erz_ce_iv") or 0.0)
         pe_iv = float(levels.get("prev_erz_pe_iv") or levels.get("erz_pe_iv") or 0.0)
+        sc = levels.get("short_covering") or {}
+        sc_ce = (str(sc.get("state") or "") == "CE_SQUEEZE")
+        sc_pe = (str(sc.get("state") or "") == "PE_SQUEEZE")
 
         if self.allow_ce and strong_green and spot >= c - 6.0:
-            opt_ok = (mid_p <= 0 or atm_ce >= mid_p * 0.85) or (ce_iv > 0 and erz_ce > ce_iv)
-            basis_ok = (live_fut >= spot - 5.0)
+            # Allow afternoon reversal entries even when morning ATM/ERZ CE drifted far OTM
+            opt_ok = (mid_p <= 0 or atm_ce >= mid_p * 0.85) or (ce_iv > 0 and erz_ce > ce_iv) or sc_ce or (self.day_bias == "BULL_REVERSAL")
+            basis_ok = (live_fut >= spot - 8.0)
             if opt_ok and basis_ok:
-                tag = "Brain TZ- Bull Reversal" if self.day_bias == "BULL_REVERSAL" else (
+                tag = "Brain Bull Short-Cover Reversal" if self.day_bias == "BULL_REVERSAL" else (
                     "Brain Bull Trend Dip" if self.action == "CE_DIP_ZONE" else "Brain Bull Open Momentum"
                 )
                 return ("BUY CE", "CE", tag)
 
         if self.allow_pe and strong_red and spot <= c + 6.0:
-            opt_ok = (mid_p <= 0 or atm_pe >= mid_p * 0.85) or (pe_iv > 0 and erz_pe > pe_iv)
+            opt_ok = (mid_p <= 0 or atm_pe >= mid_p * 0.85) or (pe_iv > 0 and erz_pe > pe_iv) or sc_pe or (self.day_bias == "BEAR_REVERSAL")
             basis_ok = (live_fut <= spot + 25.0)
             if opt_ok and basis_ok:
-                tag = "Brain TZ+ Bear Reversal" if self.day_bias == "BEAR_REVERSAL" else (
+                tag = "Brain Bear Short-Cover Reversal" if self.day_bias == "BEAR_REVERSAL" else (
                     "Brain Bear Trend Rally" if self.action == "PE_RALLY_ZONE" else "Brain Bear Open Momentum"
                 )
                 return ("BUY PE", "PE", tag)
@@ -459,7 +577,7 @@ class NiftyBrain:
             "ltp": round(float(ltp), 2),
             "spot": round(float(spot), 1),
             "setup": setup_name,
-            "fuel_pct": self.fuel_pct,
+            "fuel_pct": self.leg_fuel_pct if self.day_bias in ("BULL_REVERSAL", "BEAR_REVERSAL") else self.fuel_pct,
             "room_pts": room,
             "wall": wall,
             "count": self.shadow_count,
@@ -480,6 +598,7 @@ class NiftyBrain:
             "day_range": self.day_range,
             "exp_range": self.exp_range,
             "fuel_pct": self.fuel_pct,
+            "leg_fuel_pct": self.leg_fuel_pct,
             "next_res": self.next_res,
             "next_sup": self.next_sup,
             "room_up": self.room_up,
