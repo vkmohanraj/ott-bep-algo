@@ -624,7 +624,7 @@ class SignalEngine:
             bep_pts = float(self.levels.get("bep_points") or 0)
             ac_p = float(self.prices.get("ATM_CE") or 0)
             ap_p = float(self.prices.get("ATM_PE") or 0)
-            s_mid = float(self.levels.get("straddle_mid") or 0)
+            s_mid = float(self.levels.get("live_straddle_mid") or self.levels.get("straddle_mid") or 0)
             if reason in brk_reasons and bep_pts > 0 and ac_p > 0 and ap_p > 0:
                 if ac_p < bep_pts and ap_p < bep_pts and (s_mid <= 0 or s_mid < 95.0):
                     return False, f"Rule8: Sideways decay (ATM {ac_p:.0f}/{ap_p:.0f} < BEP {bep_pts:.0f})"
@@ -1066,7 +1066,9 @@ class SignalEngine:
                 self.levels["today_erz_ce_iv"] = float(round(max(10.0, live_fut - float(self.levels["erz_ce_strike"]))))
             if "09:15" <= now_hm <= "09:18" or float(self.levels.get("today_erz_pe_iv") or 0.0) <= 0:
                 self.levels["today_erz_pe_iv"] = float(round(max(10.0, float(self.levels["erz_pe_strike"]) - live_fut)))
-        self.levels["straddle_mid"] = float(round((atm_ce + atm_pe) / 2.0))
+        self.levels["live_straddle_mid"] = round((atm_ce + atm_pe) / 2.0, 2)
+        if not float(self.levels.get("straddle_mid") or 0) and float(self.levels.get("straddle_sum") or 0) > 0:
+            self.levels["straddle_mid"] = float(round(float(self.levels["straddle_sum"]) / 2.0))
         self.levels["live_straddle_sum"] = round(atm_ce + atm_pe, 2)
         tz_hi_tmp, tz_lo_tmp = float(self.levels.get("tz_high") or 0), float(self.levels.get("tz_low") or 0)
         market_sentiment = classify_market_sentiment(

@@ -928,8 +928,8 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
       document.getElementById('bepBar').style.width = `${pct}%`;
 
       document.getElementById('atmBox').innerHTML =
-        legRow(`${L.atm_strike} CE`, P.ATM_CE, L.atm_ce_iv, `Mid Trigger: ${L.straddle_mid}`) +
-        legRow(`${L.atm_strike} PE`, P.ATM_PE, L.atm_pe_iv, `Mid Trigger: ${L.straddle_mid}`);
+        legRow(`${L.atm_strike} CE`, P.ATM_CE, L.atm_ce_iv, `Mid Trigger: ${L.straddle_mid}${L.live_straddle_mid ? ' | Live: ' + Number(L.live_straddle_mid).toFixed(1) : ''}`) +
+        legRow(`${L.atm_strike} PE`, P.ATM_PE, L.atm_pe_iv, `Mid Trigger: ${L.straddle_mid}${L.live_straddle_mid ? ' | Live: ' + Number(L.live_straddle_mid).toFixed(1) : ''}`);
 
       document.getElementById('erzBox').innerHTML =
         legRow(`${L.erz_ce_strike} CE`, P.ERZ_CE, L.erz_ce_iv, `Ceiling: 200`) +
