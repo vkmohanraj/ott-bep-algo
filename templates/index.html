@@ -1011,8 +1011,8 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
           }
           if (sBdg) {
             const lblMap = {
-              CE_SQUEEZE: `🔥 CALL SHORT COVERING (${SC.strength || 'HIGH'})`,
-              PE_SQUEEZE: `🔥 PUT SHORT COVERING (${SC.strength || 'HIGH'})`,
+              CE_SQUEEZE: (SC.is_climax || SC.strength === 'CLIMAX') ? '⚠️ CALL CLIMAX · EXHAUSTION' : `🔥 CALL SHORT COVERING (${SC.strength || 'HIGH'})`,
+              PE_SQUEEZE: (SC.is_climax || SC.strength === 'CLIMAX') ? '⚠️ PUT CLIMAX · EXHAUSTION' : `🔥 PUT SHORT COVERING (${SC.strength || 'HIGH'})`,
               WATCH_CE_SQUEEZE: '👀 WATCH CE UNWIND',
               WATCH_PE_SQUEEZE: '👀 WATCH PE UNWIND',
               NEUTRAL: 'NO SQUEEZE',

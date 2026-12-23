@@ -7,12 +7,12 @@ IST = ZoneInfo("Asia/Kolkata")
 
 class ShortCoveringRadar:
     """
-    Live per-strike OI unwinding & short-covering detector for NIFTY 50 options (v2 — post Dec-22 calibration).
+    Live per-strike OI unwinding & short-covering detector for NIFTY 50 options (v2.1 — Climax/Exhaustion tag).
     Piggybacks on the existing 60-second DhanHQ v2 /v2/optionchain poll (0 extra API calls).
-    v2 Fixes:
-      - Never fires a squeeze if 15m OI at that strike is positive (requires strictly negative 15m OI).
-      - Requires strictly positive net opposite-side OI across core ATM +/- 50 strikes.
-      - Consistent Spot direction guard + clean Telegram filter (HIGH or >= 5% unwind MODERATE).
+    v2.1 Additions:
+      - Flags CLIMAX / EXHAUSTION warning when |Spot 15m| >= 65 pts AND strike OI unwinds <= -35%
+        (signals trapped-seller capitulation — trail profits instead of chasing fresh entries).
+      - Uses dedicated climax cooldown keys so a Climax warning alerts immediately even right after a normal squeeze.
     """
 
     def __init__(self, cfg: dict, trader=None, notifier=None):
@@ -27,7 +27,8 @@ class ShortCoveringRadar:
         self.history = deque(maxlen=35)  # ~35 mins of 60s snapshots
         self.state = "WARMING_UP"  # WARMING_UP | NEUTRAL | WATCH_CE_SQUEEZE | WATCH_PE_SQUEEZE | CE_SQUEEZE | PE_SQUEEZE
         self.tone = "amber"
-        self.strength = "NONE"  # NONE | WATCH | MODERATE | HIGH
+        self.strength = "NONE"  # NONE | WATCH | MODERATE | HIGH | CLIMAX
+        self.is_climax = False
         self.summary = "Collecting 5m / 15m strike OI history around ATM..."
         self.live_atm = 0
         self.spot_5m_chg = 0.0
@@ -37,7 +38,12 @@ class ShortCoveringRadar:
         self.strikes = []
         self.trigger_strike = 0
         self.trigger_side = ""
-        self.last_alert_ts = {"CE_SQUEEZE": 0.0, "PE_SQUEEZE": 0.0}
+        self.last_alert_ts = {
+            "CE_SQUEEZE": 0.0,
+            "PE_SQUEEZE": 0.0,
+            "CE_CLIMAX": 0.0,
+            "PE_CLIMAX": 0.0,
+        }
         self.samples = 0
 
     def _pick_baseline(self, now_ts: float, target_sec: float, min_sec: float, max_sec: float):
@@ -129,6 +135,8 @@ class ShortCoveringRadar:
         build_pct = float(self.cfg.get("sc_opp_build_pct", 2.0))
         spot_15m_min = float(self.cfg.get("sc_spot_15m_pts", 14.0 if is_expiry else 18.0))
         spot_5m_min = float(self.cfg.get("sc_spot_5m_pts", 9.0 if is_expiry else 12.0))
+        climax_spot_pts = float(self.cfg.get("sc_climax_spot_15m_pts", 65.0))
+        climax_unwind_pct = float(self.cfg.get("sc_climax_unwind_pct", -35.0))
 
         rows = []
         ce_unwinds = []
@@ -163,7 +171,7 @@ class ShortCoveringRadar:
                 net_ce_delta += ce_delta
                 net_pe_delta += pe_delta
 
-            # Fix 4: Strictly require negative primary-window OI (never classify positive 15m OI as unwinding!)
+            # Strictly require negative primary-window OI (never classify positive 15m OI as unwinding)
             ce_15m_neg_ok = (ce_15m_pct is not None and ce_15m_pct <= unwind_15m_pct)
             ce_5m_neg_ok = (
                 ce_5m_pct is not None and ce_5m_pct <= unwind_5m_pct
@@ -233,6 +241,7 @@ class ShortCoveringRadar:
                     ce_build_hit = True
 
         self.strikes = rows
+        self.is_climax = False
 
         if primary_base is None:
             self.state = "WARMING_UP"
@@ -244,10 +253,9 @@ class ShortCoveringRadar:
             self.summary = f"Warming up strike OI radar ({mins_have}/4 min collected around ATM {live_atm})..."
             return self.to_dict()
 
-        # Fix 5: Consistent Spot direction + strictly positive net opposite-side OI across core strikes
         spot_up_ok = (self.spot_15m_chg >= spot_15m_min) or (self.spot_5m_chg >= spot_5m_min and self.spot_15m_chg >= 5.0)
         spot_dn_ok = (self.spot_15m_chg <= -spot_15m_min) or (self.spot_5m_chg <= -spot_5m_min and self.spot_15m_chg <= -5.0)
-        min_net_opp = int(self.cfg.get("sc_min_net_opp_oi", 200000))  # >= +2.0L net opposite writing
+        min_net_opp = int(self.cfg.get("sc_min_net_opp_oi", 200000))
         pe_support_ok = (net_pe_delta >= min_net_opp) and (pe_build_hit or net_pe_delta >= 500000)
         ce_resist_ok = (net_ce_delta >= min_net_opp) and (ce_build_hit or net_ce_delta >= 500000)
 
@@ -256,32 +264,54 @@ class ShortCoveringRadar:
 
         if ce_best and spot_up_ok and pe_support_ok:
             self.state = "CE_SQUEEZE"
-            self.tone = "green"
             self.trigger_strike = ce_best["strike"]
             self.trigger_side = "CE"
             drop_pct = ce_best["ce_15m_pct"] if ce_best["ce_15m_pct"] is not None else (ce_best["ce_5m_pct"] or 0.0)
-            high_conf = (len(ce_unwinds) >= 2) or (drop_pct <= -5.0 and self.spot_15m_chg >= 22.0)
-            self.strength = "HIGH" if high_conf else "MODERATE"
-            self.summary = (
-                f"🔥 CALL SHORT COVERING ({self.strength}): {ce_best['strike']} CE OI {drop_pct:+.1f}% "
-                f"({ce_best['ce_delta_lakh']:+.1f}L, LTP ₹{ce_best['ce_ltp']} {ce_best['ce_ltp_chg']:+.1f}) | "
-                f"PE writers adding ({net_pe_delta/1e5:+.1f}L) | Spot {self.spot_15m_chg:+.1f} pts ({self.window_label})"
-            )
-            self._maybe_alert("CE_SQUEEZE", ce_best, spot, drop_pct, spot_15m_min, now_ts, now_hm, is_weekday)
+            is_climax = (abs(self.spot_15m_chg) >= climax_spot_pts) and (drop_pct <= climax_unwind_pct)
+            self.is_climax = is_climax
+            if is_climax:
+                self.tone = "amber"
+                self.strength = "CLIMAX"
+                self.summary = (
+                    f"⚠️ CALL CLIMAX / EXHAUSTION (TRAIL PROFITS — NO CHASE): {ce_best['strike']} CE OI {drop_pct:+.1f}% "
+                    f"({ce_best['ce_delta_lakh']:+.1f}L, LTP ₹{ce_best['ce_ltp']} {ce_best['ce_ltp_chg']:+.1f}) | "
+                    f"PE adding ({net_pe_delta/1e5:+.1f}L) | Spot {self.spot_15m_chg:+.1f} pts ({self.window_label}) — blow-off cover!"
+                )
+            else:
+                self.tone = "green"
+                high_conf = (len(ce_unwinds) >= 2) or (drop_pct <= -5.0 and self.spot_15m_chg >= 22.0)
+                self.strength = "HIGH" if high_conf else "MODERATE"
+                self.summary = (
+                    f"🔥 CALL SHORT COVERING ({self.strength}): {ce_best['strike']} CE OI {drop_pct:+.1f}% "
+                    f"({ce_best['ce_delta_lakh']:+.1f}L, LTP ₹{ce_best['ce_ltp']} {ce_best['ce_ltp_chg']:+.1f}) | "
+                    f"PE writers adding ({net_pe_delta/1e5:+.1f}L) | Spot {self.spot_15m_chg:+.1f} pts ({self.window_label})"
+                )
+            self._maybe_alert("CE_SQUEEZE", ce_best, spot, drop_pct, spot_15m_min, now_ts, now_hm, is_weekday, is_climax=is_climax)
         elif pe_best and spot_dn_ok and ce_resist_ok:
             self.state = "PE_SQUEEZE"
-            self.tone = "red"
             self.trigger_strike = pe_best["strike"]
             self.trigger_side = "PE"
             drop_pct = pe_best["pe_15m_pct"] if pe_best["pe_15m_pct"] is not None else (pe_best["pe_5m_pct"] or 0.0)
-            high_conf = (len(pe_unwinds) >= 2) or (drop_pct <= -5.0 and self.spot_15m_chg <= -22.0)
-            self.strength = "HIGH" if high_conf else "MODERATE"
-            self.summary = (
-                f"🔥 PUT SHORT COVERING ({self.strength}): {pe_best['strike']} PE OI {drop_pct:+.1f}% "
-                f"({pe_best['pe_delta_lakh']:+.1f}L, LTP ₹{pe_best['pe_ltp']} {pe_best['pe_ltp_chg']:+.1f}) | "
-                f"CE writers adding ({net_ce_delta/1e5:+.1f}L) | Spot {self.spot_15m_chg:+.1f} pts ({self.window_label})"
-            )
-            self._maybe_alert("PE_SQUEEZE", pe_best, spot, drop_pct, spot_15m_min, now_ts, now_hm, is_weekday)
+            is_climax = (abs(self.spot_15m_chg) >= climax_spot_pts) and (drop_pct <= climax_unwind_pct)
+            self.is_climax = is_climax
+            if is_climax:
+                self.tone = "amber"
+                self.strength = "CLIMAX"
+                self.summary = (
+                    f"⚠️ PUT CLIMAX / EXHAUSTION (TRAIL PROFITS — NO CHASE): {pe_best['strike']} PE OI {drop_pct:+.1f}% "
+                    f"({pe_best['pe_delta_lakh']:+.1f}L, LTP ₹{pe_best['pe_ltp']} {pe_best['pe_ltp_chg']:+.1f}) | "
+                    f"CE adding ({net_ce_delta/1e5:+.1f}L) | Spot {self.spot_15m_chg:+.1f} pts ({self.window_label}) — blow-off cover!"
+                )
+            else:
+                self.tone = "red"
+                high_conf = (len(pe_unwinds) >= 2) or (drop_pct <= -5.0 and self.spot_15m_chg <= -22.0)
+                self.strength = "HIGH" if high_conf else "MODERATE"
+                self.summary = (
+                    f"🔥 PUT SHORT COVERING ({self.strength}): {pe_best['strike']} PE OI {drop_pct:+.1f}% "
+                    f"({pe_best['pe_delta_lakh']:+.1f}L, LTP ₹{pe_best['pe_ltp']} {pe_best['pe_ltp_chg']:+.1f}) | "
+                    f"CE writers adding ({net_ce_delta/1e5:+.1f}L) | Spot {self.spot_15m_chg:+.1f} pts ({self.window_label})"
+                )
+            self._maybe_alert("PE_SQUEEZE", pe_best, spot, drop_pct, spot_15m_min, now_ts, now_hm, is_weekday, is_climax=is_climax)
         elif ce_best:
             self.state = "WATCH_CE_SQUEEZE"
             self.tone = "green"
@@ -327,20 +357,23 @@ class ShortCoveringRadar:
         now_ts: float,
         now_hm: str,
         is_weekday: bool,
+        is_climax: bool = False,
     ):
         if not is_weekday or not ("09:20" <= now_hm <= "15:15"):
             return
-        # Clean phone filter: send Telegram for HIGH squeezes, or MODERATE with >= 5% OI unwind + full 15m Spot move
+        # Climax warnings always bypass tg_high_only & use a dedicated cooldown key so they never get suppressed by a prior normal squeeze
         tg_high_only = bool(self.cfg.get("sc_tg_high_only", False))
         strong_mod = (drop_pct <= -5.0 and abs(self.spot_15m_chg) >= spot_15m_min)
-        if tg_high_only and self.strength != "HIGH":
-            return
-        if self.strength != "HIGH" and not strong_mod:
-            return
+        if not is_climax:
+            if tg_high_only and self.strength != "HIGH":
+                return
+            if self.strength != "HIGH" and not strong_mod:
+                return
+        cd_key = ("CE_CLIMAX" if kind == "CE_SQUEEZE" else "PE_CLIMAX") if is_climax else kind
         cooldown_sec = float(self.cfg.get("sc_alert_cooldown_sec", 600.0))
-        if (now_ts - self.last_alert_ts.get(kind, 0.0)) < cooldown_sec:
+        if (now_ts - self.last_alert_ts.get(cd_key, 0.0)) < cooldown_sec:
             return
-        self.last_alert_ts[kind] = now_ts
+        self.last_alert_ts[cd_key] = now_ts
         if self.trader and hasattr(self.trader, "log_event"):
             try:
                 self.trader.log_event("SQUEEZE", self.summary)
@@ -351,7 +384,7 @@ class ShortCoveringRadar:
                 if hasattr(self.notifier, "alert_short_covering"):
                     self.notifier.alert_short_covering(
                         kind=kind,
-                        strength=self.strength,
+                        strength="CLIMAX · EXHAUSTION" if is_climax else self.strength,
                         strike=row["strike"],
                         spot=spot,
                         spot_chg=self.spot_15m_chg,
@@ -368,6 +401,7 @@ class ShortCoveringRadar:
             "state": self.state,
             "tone": self.tone,
             "strength": self.strength,
+            "is_climax": self.is_climax,
             "summary": self.summary,
             "live_atm": self.live_atm,
             "spot_5m_chg": self.spot_5m_chg,
