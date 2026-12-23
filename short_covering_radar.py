@@ -7,12 +7,13 @@ IST = ZoneInfo("Asia/Kolkata")
 
 class ShortCoveringRadar:
     """
-    Live per-strike OI unwinding & short-covering detector for NIFTY 50 options (v2.1 — Climax/Exhaustion tag).
+    Live per-strike OI unwinding, short-covering, and Top-OI Half-Straddle detector (v2.2).
     Piggybacks on the existing 60-second DhanHQ v2 /v2/optionchain poll (0 extra API calls).
-    v2.1 Additions:
-      - Flags CLIMAX / EXHAUSTION warning when |Spot 15m| >= 65 pts AND strike OI unwinds <= -35%
-        (signals trapped-seller capitulation — trail profits instead of chasing fresh entries).
-      - Uses dedicated climax cooldown keys so a Climax warning alerts immediately even right after a normal squeeze.
+    v2.2 Additions:
+      - Computes Live Top-OI Half-Straddle RES/SUP (K +/- (CE+PE)/2) dynamically every 60s
+        for the #1 Highest-Total-OI strike (entry wall) and Top-3 OI strikes (trail/profit-book zones).
+      - Separate non-expiry CLIMAX calibration (|Spot 15m| >= 55 pts & OI <= -28%) vs
+        expiry day (|Spot 15m| >= 65 pts & OI <= -35%).
     """
 
     def __init__(self, cfg: dict, trader=None, notifier=None):
@@ -36,6 +37,8 @@ class ShortCoveringRadar:
         self.window_label = "15m"
         self.updated_at = "--:--:--"
         self.strikes = []
+        self.top_oi_straddle = {}
+        self.top_oi_levels = []
         self.trigger_strike = 0
         self.trigger_side = ""
         self.last_alert_ts = {
@@ -62,6 +65,43 @@ class ShortCoveringRadar:
         if base < min_base or cur <= 0:
             return None
         return round(((cur - base) / float(base)) * 100.0, 2)
+
+    def _compute_top_oi_half_straddles(self, parsed: dict, live_atm: int):
+        """
+        From existing 60s option chain snapshot (0 extra API calls), compute
+        Half-Straddle Breakevens K +/- (CE_LTP + PE_LTP)/2 for the Top-3 Highest Total OI strikes
+        within +/- 250 pts of live ATM.
+        - #1 strike feeds NiftyBrain's dynamic structural RES/SUP walls.
+        - Top-3 strikes provide live profit-book / trail warning zones (never block entries).
+        """
+        min_tot_oi = int(self.cfg.get("hs_min_total_oi", 200000))
+        cands = []
+        for st, d in parsed.items():
+            if abs(st - live_atm) > 250:
+                continue
+            ce_ltp = float(d.get("ce_ltp") or 0.0)
+            pe_ltp = float(d.get("pe_ltp") or 0.0)
+            tot_oi = int(d.get("ce_oi") or 0) + int(d.get("pe_oi") or 0)
+            if ce_ltp <= 0.0 or pe_ltp <= 0.0 or tot_oi < min_tot_oi:
+                continue
+            straddle = round(ce_ltp + pe_ltp, 2)
+            half_s = round(straddle / 2.0, 2)
+            cands.append({
+                "strike": int(st),
+                "total_oi": tot_oi,
+                "total_oi_lakh": round(tot_oi / 1e5, 1),
+                "ce_oi_lakh": round(int(d.get("ce_oi") or 0) / 1e5, 1),
+                "pe_oi_lakh": round(int(d.get("pe_oi") or 0) / 1e5, 1),
+                "straddle": straddle,
+                "half_straddle": half_s,
+                "res": round(st + half_s, 2),
+                "sup": round(st - half_s, 2),
+            })
+        if not cands:
+            return {}, []
+        cands.sort(key=lambda x: x["total_oi"], reverse=True)
+        top3 = cands[:3]
+        return top3[0], top3
 
     def update(
         self,
@@ -113,6 +153,9 @@ class ShortCoveringRadar:
         if not parsed:
             return self.to_dict()
 
+        # Always refresh Live Top-OI Half-Straddle RES/SUP even during warmup (0 extra API calls)
+        self.top_oi_straddle, self.top_oi_levels = self._compute_top_oi_half_straddles(parsed, live_atm)
+
         if not self.history or (now_ts - self.history[-1]["ts"]) >= 30.0:
             self.history.append({"ts": now_ts, "hm": now_hm, "spot": round(spot, 2), "strikes": parsed})
         else:
@@ -135,8 +178,14 @@ class ShortCoveringRadar:
         build_pct = float(self.cfg.get("sc_opp_build_pct", 2.0))
         spot_15m_min = float(self.cfg.get("sc_spot_15m_pts", 14.0 if is_expiry else 18.0))
         spot_5m_min = float(self.cfg.get("sc_spot_5m_pts", 9.0 if is_expiry else 12.0))
-        climax_spot_pts = float(self.cfg.get("sc_climax_spot_15m_pts", 65.0))
-        climax_unwind_pct = float(self.cfg.get("sc_climax_unwind_pct", -35.0))
+
+        # Separate Expiry vs Non-Expiry CLIMAX calibration (Dec 22 vs Dec 23)
+        if is_expiry:
+            climax_spot_pts = float(self.cfg.get("sc_climax_spot_15m_pts", 65.0))
+            climax_unwind_pct = float(self.cfg.get("sc_climax_unwind_pct", -35.0))
+        else:
+            climax_spot_pts = float(self.cfg.get("sc_climax_non_exp_spot_15m_pts", 55.0))
+            climax_unwind_pct = float(self.cfg.get("sc_climax_non_exp_unwind_pct", -28.0))
 
         rows = []
         ce_unwinds = []
@@ -171,7 +220,6 @@ class ShortCoveringRadar:
                 net_ce_delta += ce_delta
                 net_pe_delta += pe_delta
 
-            # Strictly require negative primary-window OI (never classify positive 15m OI as unwinding)
             ce_15m_neg_ok = (ce_15m_pct is not None and ce_15m_pct <= unwind_15m_pct)
             ce_5m_neg_ok = (
                 ce_5m_pct is not None and ce_5m_pct <= unwind_5m_pct
@@ -361,7 +409,6 @@ class ShortCoveringRadar:
     ):
         if not is_weekday or not ("09:20" <= now_hm <= "15:15"):
             return
-        # Climax warnings always bypass tg_high_only & use a dedicated cooldown key so they never get suppressed by a prior normal squeeze
         tg_high_only = bool(self.cfg.get("sc_tg_high_only", False))
         strong_mod = (drop_pct <= -5.0 and abs(self.spot_15m_chg) >= spot_15m_min)
         if not is_climax:
@@ -411,5 +458,7 @@ class ShortCoveringRadar:
             "samples": self.samples,
             "trigger_strike": self.trigger_strike,
             "trigger_side": self.trigger_side,
+            "top_oi_straddle": self.top_oi_straddle,
+            "top_oi_levels": self.top_oi_levels,
             "strikes": self.strikes,
         }

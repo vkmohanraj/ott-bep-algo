@@ -8,12 +8,13 @@ IST = ZoneInfo("Asia/Kolkata")
 
 class NiftyBrain:
     """
-    Stateful day-narrative engine for NIFTY 50 options trading (v2 — post Dec-22 calibration).
+    Stateful day-narrative engine for NIFTY 50 options trading (v2.2).
     Tracks four human-style checks using only existing app data:
       1. Daily & Active-Leg Fuel Tank (prevents permanent 72% freeze on trend/expiry & reversal legs)
       2. Opening Memory & Latched Day Thesis (TZ-/TZ+ bounces + intraday short-covering reversals)
-      3. Complete Structural Walls (TZ, CPR R4/S4, BEP, ALL AC S1-S3/R1-R3, live OI walls) with hysteresis
-      4. Watch-Only Shadow Calls & 120s same-bias alert cooldown (zero flip-flop spam, zero trade impact)
+      3. Complete Structural Walls (TZ, CPR R4/S4, BEP, ALL AC S1-S3/R1-R3, OI walls,
+         AND Live Top-OI Half-Straddle RES/SUP) + Top-3 Half-Straddle profit-book/trail warning
+      4. Watch-Only Shadow Calls & 300s same-bias alert cooldown (zero flip-flop spam, zero trade impact)
     """
 
     def __init__(self, cfg: dict):
@@ -43,6 +44,8 @@ class NiftyBrain:
         self.room_dn = 0.0
         self.next_res = 0.0
         self.next_sup = 0.0
+        self.top_oi_hs = {}
+        self.hs_trail_note = ""
         self.fuel_pct = 0.0
         self.leg_fuel_pct = 0.0
         self.day_range = 0.0
@@ -79,14 +82,20 @@ class NiftyBrain:
         cw = float(s_oi.get("oi_call_wall") or 0.0)
         pw = float(s_oi.get("oi_put_wall") or 0.0)
 
-        # Include ALL AC R1-R3 / S1-S3 (no [:2] truncation) + live OI walls
-        res_lvls = [tz_hi, float(cpr.get("r4") or 0.0), bep_hi, cw]
+        # Include ONLY the #1 Highest-Total-OI strike's Live Half-Straddle RES/SUP in entry walls
+        # (other Top-3 Half-Straddle levels are used strictly as trail/profit-book hints, never entry blockers)
+        sc = levels.get("short_covering") or {}
+        top_hs = sc.get("top_oi_straddle") or {}
+        hs_res = float(top_hs.get("res") or 0.0)
+        hs_sup = float(top_hs.get("sup") or 0.0)
+
+        res_lvls = [tz_hi, float(cpr.get("r4") or 0.0), bep_hi, cw, hs_res]
         for item in (act.get("res") or []):
             lv = float((item or {}).get("level") or 0.0)
             if lv > 0:
                 res_lvls.append(lv)
 
-        sup_lvls = [tz_lo, float(cpr.get("s4") or 0.0), bep_lo, pw]
+        sup_lvls = [tz_lo, float(cpr.get("s4") or 0.0), bep_lo, pw, hs_sup]
         for item in (act.get("sup") or []):
             lv = float((item or {}).get("level") or 0.0)
             if lv > 0:
@@ -95,6 +104,27 @@ class NiftyBrain:
         ceilings = sorted({round(v, 2) for v in res_lvls if v > 0})
         floors = sorted({round(v, 2) for v in sup_lvls if v > 0}, reverse=True)
         return tz_lo, tz_hi, bep_lo, bep_hi, ceilings, floors
+
+    def _compute_hs_trail_note(self, spot: float, levels: dict) -> str:
+        """Non-blocking profit-book / trail warning when Spot approaches a Top-3 OI Half-Straddle level."""
+        sc = levels.get("short_covering") or {}
+        top3 = sc.get("top_oi_levels") or []
+        if not top3 or spot <= 0:
+            return ""
+        band = float(self.cfg.get("hs_trail_warn_pts", 15.0))
+        hits = []
+        for item in top3:
+            st = int(item.get("strike") or 0)
+            res = float(item.get("res") or 0.0)
+            sup = float(item.get("sup") or 0.0)
+            if res > 0 and abs(spot - res) <= band:
+                hits.append((abs(spot - res), f"{st} HS-RES {res:.0f}"))
+            if sup > 0 and abs(spot - sup) <= band:
+                hits.append((abs(spot - sup), f"{st} HS-SUP {sup:.0f}"))
+        if not hits:
+            return ""
+        hits.sort(key=lambda x: x[0])
+        return "Trail/Book near " + " & ".join(lbl for _, lbl in hits[:2])
 
     def hydrate_from_db(self, db_path: str, trade_date: str, levels: dict):
         if self.trade_date != trade_date:
@@ -178,6 +208,9 @@ class NiftyBrain:
         sc_ce_high = (sc_ce_squeeze and sc_strength == "HIGH")
         sc_pe_high = (sc_pe_squeeze and sc_strength == "HIGH")
 
+        self.top_oi_hs = dict(sc.get("top_oi_straddle") or {})
+        self.hs_trail_note = self._compute_hs_trail_note(spot, levels)
+
         prev_action = self.action
 
         # Update intraday range & boundary memory during market hours
@@ -228,8 +261,7 @@ class NiftyBrain:
             if (max(win_spots) - min(win_spots)) <= 50.0:
                 self.leg_anchor_spot = round(sum(win_spots[-10:]) / len(win_spots[-10:]), 1)
 
-        # 2. Nearest structural ceiling / floor (uses all AC S1-S3/R1-R3 + OI walls + hysteresis)
-        # Small 3pt clearance prevents skipping a wall while Spot is right at it
+        # 2. Nearest structural ceiling / floor (includes Live Top-OI Half-Straddle RES/SUP)
         cand_res = next((lv for lv in ceilings if lv > spot + 3.0), None)
         cand_sup = next((lv for lv in floors if lv < spot - 3.0), None)
         self.next_res = cand_res if cand_res is not None else (bep_hi if bep_hi > spot else round(spot + 100.0, 1))
@@ -254,7 +286,7 @@ class NiftyBrain:
             cpcr_turned_up = (self.cpcr_min < 90.0 and cpcr >= self.cpcr_min + 0.25)
             cpcr_turned_dn = (self.cpcr_max > 0.0 and cpcr > 0 and cpcr <= self.cpcr_max - 0.25)
 
-            # 1) Structural invalidation of existing latched thesis (works even far from morning ATM/TZ)
+            # 1) Structural invalidation of existing latched thesis
             if self.day_bias == "BULL_TREND":
                 if ((atm > 0 and spot < atm - 25.0) and cpcr < 0.90) or (from_high >= 55.0 and heavy_pe_unwind and cpcr <= 0.95):
                     self.day_bias = "NEUTRAL"
@@ -270,7 +302,7 @@ class NiftyBrain:
                 if (broke_rev_hi or (self.rev_anchor_high <= 0 and tz_hi > 0 and spot > tz_hi + 15.0)) and cpcr > 1.45 and not pe_unwound:
                     self.day_bias = "BULL_OPEN"
 
-            # 2a) Morning TZ-/TZ+ Reversal Turn
+            # 2a) Morning TZ-/TZ+ Reversal Turn + 2b) Intraday Short-Covering Reversal
             rev_buf = 20.0 if is_expiry else 30.0
             rev_ext = 35.0 if is_expiry else 45.0
             if self.day_bias in ("NEUTRAL", "BEAR_OPEN", "BEAR_TREND"):
@@ -278,7 +310,6 @@ class NiftyBrain:
                     self.touched_tz_lo and tz_lo > 0 and spot >= tz_lo + rev_buf
                     and from_low >= rev_ext and ce_unwound and (pw_up or (pe_cr >= 2.5 and pe_rising))
                 )
-                # 2b) Intraday Exhaustion / Short-Covering Bull Reversal (works even 300+ pts below morning ATM!)
                 intraday_bull_rev = (
                     from_low >= (40.0 if is_expiry else 50.0)
                     and heavy_ce_unwind
@@ -303,7 +334,7 @@ class NiftyBrain:
                     self.day_bias = "BEAR_REVERSAL"
                     self.rev_anchor_high = self.day_high
 
-            # 3) Confirmed Trend Continuation (also upgrades a matured reversal into trend)
+            # 3) Confirmed Trend Continuation
             if cpcr >= 1.35 and pe_cr > ce_cr and not pe_unwound and self.day_bias != "BEAR_REVERSAL":
                 if (atm <= 0 or spot > atm) or (self.day_bias == "BULL_REVERSAL" and from_low >= 80.0):
                     self.day_bias = "BULL_TREND"
@@ -326,7 +357,6 @@ class NiftyBrain:
         hyst = float(self.cfg.get("brain_wall_hysteresis_pts", 10.0))
         roof_band = 25.0 if is_expiry else 35.0
 
-        # Active-leg fuel prevents permanent 72% freeze on reversals or post-consolidation legs
         if self.day_bias == "BULL_REVERSAL":
             self.leg_fuel_pct = round((from_low / exp_rng) * 100.0, 1) if exp_rng > 0 else self.fuel_pct
         elif self.day_bias == "BEAR_REVERSAL":
@@ -341,7 +371,6 @@ class NiftyBrain:
         eff_bull_fuel_cap = trend_max_fuel if bull_momentum_override else base_max_fuel
         eff_bear_fuel_cap = trend_max_fuel if bear_momentum_override else base_max_fuel
 
-        # Hysteresis thresholds so Spot jiggling 0.5pt across a wall never flip-flops
         req_room_up = (min_room + hyst) if prev_action == "NO_CHASE_ROOF" else min_room
         req_room_dn = (min_room + hyst) if prev_action == "NO_CHASE_FLOOR" else min_room
 
@@ -448,6 +477,9 @@ class NiftyBrain:
                 f"Fuel {self.fuel_pct:.0f}%). Waiting for clean TZ reaction or OI shift."
             )
 
+        if self.hs_trail_note and self.action not in ("WAITING_OI", "WATCH_OPEN"):
+            self.story = f"{self.story} [{self.hs_trail_note}]"
+
         if record_history:
             key = f"{self.day_bias}|{self.action}"
             if not self.phase_history or self.phase_history[-1]["key"] != key:
@@ -471,8 +503,8 @@ class NiftyBrain:
         if key == self.last_alert_key:
             return False
         now = float(now_ts if now_ts is not None else time.time())
-        cooldown = float(self.cfg.get("brain_alert_cooldown_sec", 120.0))
-        # Always allow instant alert when main directional bias changes; throttle same-bias sub-action toggles
+        cooldown = float(self.cfg.get("brain_alert_cooldown_sec", 300.0))
+        # Always allow instant alert when main directional bias changes; throttle same-bias sub-action toggles (300s)
         bias_changed = (self.day_bias != self.last_alert_bias)
         if not bias_changed and (now - self.last_alert_ts) < cooldown:
             return False
@@ -530,7 +562,6 @@ class NiftyBrain:
         sc_pe = (str(sc.get("state") or "") == "PE_SQUEEZE")
 
         if self.allow_ce and strong_green and spot >= c - 6.0:
-            # Allow afternoon reversal entries even when morning ATM/ERZ CE drifted far OTM
             opt_ok = (mid_p <= 0 or atm_ce >= mid_p * 0.85) or (ce_iv > 0 and erz_ce > ce_iv) or sc_ce or (self.day_bias == "BULL_REVERSAL")
             basis_ok = (live_fut >= spot - 8.0)
             if opt_ok and basis_ok:
@@ -603,6 +634,8 @@ class NiftyBrain:
             "next_sup": self.next_sup,
             "room_up": self.room_up,
             "room_dn": self.room_dn,
+            "top_oi_hs": self.top_oi_hs,
+            "hs_trail_note": self.hs_trail_note,
             "allow_ce": self.allow_ce,
             "allow_pe": self.allow_pe,
             "ce_peak": round(self.ce_peak, 2),

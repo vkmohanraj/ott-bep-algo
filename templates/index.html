@@ -92,6 +92,7 @@
       <span>Net OI: <strong id="dayNetOiVal" style="color:var(--text);">--</strong></span>
       <span>Walls: <strong id="dayWallShiftVal" style="color:var(--text);">STEADY</strong></span>
       <span>Brain Gate: <strong id="brainGateVal" style="color:var(--text);">WAIT</strong></span>
+      <span>Top-OI HS: <strong id="brainTopHsVal" style="color:var(--text);">--</strong></span>
     </div>
     <div id="brainShadowRow" style="display:none;margin-top:8px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.16);font-size:12px;color:var(--muted);">
       Last Watch Call: <strong id="brainShadowVal" style="color:var(--text);">--</strong>
@@ -985,6 +986,18 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
             } else {
               gEl.textContent = 'HOLD FIRE (NO CHASE)';
               gEl.style.color = 'var(--amber)';
+            }
+          }
+          const hsEl = document.getElementById('brainTopHsVal');
+          if (hsEl) {
+            const HS = B.top_oi_hs || (d.short_covering && d.short_covering.top_oi_straddle);
+            if (HS && HS.strike) {
+              const baseTxt = `${HS.strike}: S ${Number(HS.sup || 0).toFixed(0)} | R ${Number(HS.res || 0).toFixed(0)}`;
+              hsEl.textContent = B.hs_trail_note ? `${baseTxt} · ${B.hs_trail_note}` : baseTxt;
+              hsEl.style.color = B.hs_trail_note ? 'var(--amber)' : 'var(--text)';
+            } else {
+              hsEl.textContent = '--';
+              hsEl.style.color = 'var(--text)';
             }
           }
           if (shRow && shVal && B.last_shadow) {

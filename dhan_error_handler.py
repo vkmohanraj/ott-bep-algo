@@ -432,7 +432,10 @@ class DhanErrorGuard:
 
     def record_ok(self, source: str = "Feed"):
         src_u = str(source).upper()
-        if self.state == "RATE_LIMITED" and "REST" in str(self.last_source).upper() and ("WEB" in src_u or "WS" in src_u):
+        is_ws = ("WEB" in src_u or "WS" in src_u)
+        if self.state == "AUTH_PAUSED" and is_ws:
+            return
+        if self.state == "RATE_LIMITED" and "REST" in str(self.last_source).upper() and is_ws:
             return
         prev_state = self.state
         self.consec_rate_limits = 0
