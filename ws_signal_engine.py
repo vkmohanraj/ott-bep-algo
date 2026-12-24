@@ -876,6 +876,8 @@ class SignalEngine:
         tot_rng = float(self.levels.get("erz_total_range") or 0.0)
         custom_sl = round(max(1.0, ltp - 28.0), 2)
         run_tgt = round(max(ltp + 100.0, (max(tot_rng + 15.0, ltp + 80.0)) if tot_rng > 0 else ltp + 100.0), 2)
+        if hasattr(self.trader, "can_open_trade") and not self.trader.can_open_trade(side, reason):
+            return None
         self.trader.log_event("SIGNAL", f"{side}! {reason} ({t_val:.1f} > {edge_lvl:.1f}) | Exec {strike} @ {ltp:.1f} | Spot {spot:.2f}")
         trade = self.trader.open_trade(
             side, opt_type, strike, sec_id, ltp, custom_sl=custom_sl,
@@ -1034,7 +1036,15 @@ class SignalEngine:
         if cur_ltp <= new_sl:
             self.trader.close_manual_trade(t["id"], cur_ltp, "SL_HIT")
 
+    def _brain_copilot_allows(self, side: str, reason: str = ""):
+        brain = getattr(self, "brain", None)
+        if brain is None or not hasattr(brain, "check_copilot_veto"):
+            return True, "OK"
+        return brain.check_copilot_veto(side, reason)
+
     def evaluate_strategy(self):
+        if getattr(self, "trader", None) is not None:
+            self.trader.brain_veto_fn = self._brain_copilot_allows
         import threading
         try:
             self._manage_manual_trades()
@@ -1377,6 +1387,9 @@ class SignalEngine:
             if datetime.now(IST).timestamp() < getattr(self, "_reject_until", {}).get(("BUY PE", reason), 0.0):
                 self.trader.on_tick(self.prices); return
             pe_brk = round(ep_hist[-1].high, 2) if ep_hist else erz_pe
+            if hasattr(self.trader, "can_open_trade") and not self.trader.can_open_trade('BUY PE', reason):
+                self.trader.on_tick(self.prices)
+                return
             self.pe_state, self.upper_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY PE"
             if piv_pe_reason:
                 self._piv_pe_used = getattr(self, "_piv_pe_used", {})
@@ -1407,7 +1420,7 @@ class SignalEngine:
                     "entry_max_pain": int(self.levels.get("oi_max_pain") or 0),
                 },
             )
-            if self.notifier:
+            if self.notifier and not getattr(self.trader, "last_open_blocked", False):
                 sl_p = trade["sl_price"] if trade else round(max(1.0, exec_ltp - float(self.cfg.get("sl_points", 20.0))), 2)
                 tgt_p = trade["target_price"] if trade else round(exec_ltp + float(self.cfg.get("target_points", 60.0)), 2)
                 self.notifier.alert_signal("BUY PE", exec_leg["strike"], "PE", exec_ltp, sl_p, tgt_p, qty, self.levels["erz_pe_strike"], erz_pe, pe_brk, spot, bool(trade))
@@ -1429,6 +1442,9 @@ class SignalEngine:
             if datetime.now(IST).timestamp() < getattr(self, "_reject_until", {}).get(("BUY CE", reason), 0.0):
                 self.trader.on_tick(self.prices); return
             ce_brk = round(ec_hist[-1].high, 2) if ec_hist else erz_ce
+            if hasattr(self.trader, "can_open_trade") and not self.trader.can_open_trade('BUY CE', reason):
+                self.trader.on_tick(self.prices)
+                return
             self.ce_state, self.lower_bep_absorbed, self.active_signal = "TRIGGERED", False, "BUY CE"
             if piv_ce_reason:
                 self._piv_ce_used = getattr(self, "_piv_ce_used", {})
@@ -1459,7 +1475,7 @@ class SignalEngine:
                     "entry_max_pain": int(self.levels.get("oi_max_pain") or 0),
                 },
             )
-            if self.notifier:
+            if self.notifier and not getattr(self.trader, "last_open_blocked", False):
                 sl_p = trade["sl_price"] if trade else round(max(1.0, exec_ltp - float(self.cfg.get("sl_points", 20.0))), 2)
                 tgt_p = trade["target_price"] if trade else round(exec_ltp + float(self.cfg.get("target_points", 60.0)), 2)
                 self.notifier.alert_signal("BUY CE", exec_leg["strike"], "CE", exec_ltp, sl_p, tgt_p, qty, self.levels["erz_ce_strike"], erz_ce, ce_brk, spot, bool(trade))

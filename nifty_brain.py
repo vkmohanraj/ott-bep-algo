@@ -8,13 +8,15 @@ IST = ZoneInfo("Asia/Kolkata")
 
 class NiftyBrain:
     """
-    Stateful day-narrative engine for NIFTY 50 options trading (v2.2).
+    Stateful day-narrative engine for NIFTY 50 options trading (v2.3 — Wall Clearance + Co-Pilot Veto).
     Tracks four human-style checks using only existing app data:
       1. Daily & Active-Leg Fuel Tank (prevents permanent 72% freeze on trend/expiry & reversal legs)
       2. Opening Memory & Latched Day Thesis (TZ-/TZ+ bounces + intraday short-covering reversals)
       3. Complete Structural Walls (TZ, CPR R4/S4, BEP, ALL AC S1-S3/R1-R3, OI walls,
-         AND Live Top-OI Half-Straddle RES/SUP) + Top-3 Half-Straddle profit-book/trail warning
-      4. Watch-Only Shadow Calls & 300s same-bias alert cooldown (zero flip-flop spam, zero trade impact)
+         AND Live Top-OI Half-Straddle RES/SUP) with 15pt decisive wall-clearance (fixes 3pt ping-pong)
+         + Top-3 Half-Straddle profit-book/trail warning
+      4. Brain Co-Pilot Veto (blocks counter-trend & NO_CHASE_FLOOR/ROOF ERZ trades without opening
+         autonomous trades) + 300s same-bias alert cooldown
     """
 
     def __init__(self, cfg: dict):
@@ -262,8 +264,22 @@ class NiftyBrain:
                 self.leg_anchor_spot = round(sum(win_spots[-10:]) / len(win_spots[-10:]), 1)
 
         # 2. Nearest structural ceiling / floor (includes Live Top-OI Half-Straddle RES/SUP)
-        cand_res = next((lv for lv in ceilings if lv > spot + 3.0), None)
-        cand_sup = next((lv for lv in floors if lv < spot - 3.0), None)
+        # Keep an active wall in view until Spot decisively clears it by wall_clear (default 15 pts),
+        # preventing 3pt boundary ping-pong (e.g. 25,276 <-> 25,000) while allowing clean post-break retests.
+        wall_clear = float(self.cfg.get("brain_wall_clear_pts", 15.0))
+
+        def _res_active(lv: float) -> bool:
+            if lv >= spot:
+                return True
+            return (spot - wall_clear <= lv < spot) and (self.day_high <= 0 or self.day_high <= lv + wall_clear)
+
+        def _sup_active(lv: float) -> bool:
+            if lv <= spot:
+                return True
+            return (spot < lv <= spot + wall_clear) and (self.day_low <= 0 or self.day_low >= lv - wall_clear)
+
+        cand_res = next((lv for lv in ceilings if _res_active(lv)), None)
+        cand_sup = next((lv for lv in floors if _sup_active(lv)), None)
         self.next_res = cand_res if cand_res is not None else (bep_hi if bep_hi > spot else round(spot + 100.0, 1))
         self.next_sup = cand_sup if cand_sup is not None else (bep_lo if 0 < bep_lo < spot else round(spot - 100.0, 1))
         self.room_up = round(max(0.0, self.next_res - spot), 1)
@@ -616,6 +632,42 @@ class NiftyBrain:
         self.last_shadow = rec
         return rec
 
+    def check_copilot_veto(self, side: str, setup_reason: str = ""):
+        """
+        Brain Co-Pilot Veto for automated ERZ entries (never opens trades on its own).
+        Blocks ONLY:
+          1. Counter-trend entries (BUY CE in BEAR_* bias; BUY PE in BULL_* bias)
+          2. Wall / fuel exhaustion chases (BUY PE in NO_CHASE_FLOOR / FUEL_SPENT_TRAIL_ONLY;
+             BUY CE in NO_CHASE_ROOF / FUEL_SPENT_TRAIL_ONLY)
+        Returns (allowed: bool, reason: str).
+        """
+        if not bool(self.cfg.get("brain_copilot_veto", False)):
+            return True, "OK"
+
+        if self.action in ("WAITING_OI", "WATCH_OPEN") or self.day_bias == "NEUTRAL":
+            return True, "OK"
+
+        side_u = str(side or "").upper().strip()
+        is_ce = ("CE" in side_u)
+        is_pe = ("PE" in side_u)
+
+        if is_ce:
+            if self.day_bias in ("BEAR_TREND", "BEAR_OPEN", "BEAR_REVERSAL"):
+                return False, f"Counter-trend CE in {self.day_bias} ({self.action})"
+            if self.action == "NO_CHASE_ROOF":
+                return False, f"NO_CHASE_ROOF (only {self.room_up:.0f}pts below {self.next_res:.0f})"
+            if self.action == "FUEL_SPENT_TRAIL_ONLY":
+                return False, f"FUEL_SPENT_TRAIL_ONLY (Fuel {self.fuel_pct:.0f}%)"
+        elif is_pe:
+            if self.day_bias in ("BULL_TREND", "BULL_OPEN", "BULL_REVERSAL"):
+                return False, f"Counter-trend PE in {self.day_bias} ({self.action})"
+            if self.action == "NO_CHASE_FLOOR":
+                return False, f"NO_CHASE_FLOOR (only {self.room_dn:.0f}pts above {self.next_sup:.0f})"
+            if self.action == "FUEL_SPENT_TRAIL_ONLY":
+                return False, f"FUEL_SPENT_TRAIL_ONLY (Fuel {self.fuel_pct:.0f}%)"
+
+        return True, "OK"
+
     def to_dict(self) -> dict:
         watch_only = bool(self.cfg.get("brain_watch_only", True)) and not bool(self.cfg.get("auto_brain_mode", False))
         return {
@@ -642,6 +694,7 @@ class NiftyBrain:
             "pe_peak": round(self.pe_peak, 2),
             "watch_only": watch_only,
             "co_pilot_only": bool(self.cfg.get("brain_co_pilot_only", True)),
+            "copilot_veto": bool(self.cfg.get("brain_copilot_veto", False)),
             "last_shadow": self.last_shadow,
             "shadow_count": self.shadow_count,
             "history": self.phase_history[-6:],

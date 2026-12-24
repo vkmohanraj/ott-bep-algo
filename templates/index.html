@@ -988,6 +988,11 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
               gEl.style.color = 'var(--amber)';
             }
           }
+          const wbEl = document.getElementById('brainWatchBadge') || document.querySelector('#dayTrendCard .badge');
+          if (wbEl && B.copilot_veto) {
+            wbEl.textContent = 'CO-PILOT VETO';
+            wbEl.className = 'badge bg-blue';
+          }
           const hsEl = document.getElementById('brainTopHsVal');
           if (hsEl) {
             const HS = B.top_oi_hs || (d.short_covering && d.short_covering.top_oi_straddle);

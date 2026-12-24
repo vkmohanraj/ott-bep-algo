@@ -90,10 +90,79 @@ class PaperTrader:
         conn.close()
         return [dict(r) for r in rows]
 
+    def _log_blocked_once(self, key: tuple, msg: str, throttle_sec: float = 60.0):
+        now_ts = datetime.now(IST).timestamp()
+        cache = getattr(self, "_block_log_ts", None)
+        if cache is None:
+            cache = {}
+            self._block_log_ts = cache
+        if (now_ts - cache.get(key, 0.0)) >= throttle_sec:
+            cache[key] = now_ts
+            self.log_event("FILTER", msg)
+
+    def _check_entry_guards(self, signal_type: str, setup_reason: str = "") -> bool:
+        """
+        Enforces (1) post-exit re-entry cooldown (prevents 0s instant re-entries)
+        and (2) Brain Co-Pilot Veto (blocks counter-trend & NO_CHASE_FLOOR/ROOF).
+        Never affects manual_paper_trades.
+        """
+        self.last_open_blocked = False
+        now_dt = datetime.now(IST)
+        today = now_dt.strftime("%Y-%m-%d")
+        now_str = now_dt.strftime("%H:%M:%S")
+        same_cd = float(self.cfg.get("reentry_cooldown_sec", 180.0))
+        flip_cd = float(self.cfg.get("reentry_flip_cooldown_sec", 60.0))
+        if same_cd > 0 or flip_cd > 0:
+            conn = self._conn()
+            last_closed = conn.execute(
+                "SELECT exit_time, signal_type, exit_reason FROM paper_trades "
+                "WHERE trade_date = ? AND status = 'CLOSED' ORDER BY id DESC LIMIT 1",
+                (today,),
+            ).fetchone()
+            conn.close()
+            if last_closed and last_closed["exit_time"]:
+                try:
+                    t_prev = datetime.strptime(f"{today} {last_closed['exit_time']}", "%Y-%m-%d %H:%M:%S")
+                    t_now = datetime.strptime(f"{today} {now_str}", "%Y-%m-%d %H:%M:%S")
+                    gap_s = max(0.0, (t_now - t_prev).total_seconds())
+                    same_dir = (str(last_closed["signal_type"] or "").upper() == str(signal_type or "").upper())
+                    req_cd = same_cd if same_dir else flip_cd
+                    if req_cd > 0 and gap_s < req_cd:
+                        self.last_open_blocked = True
+                        lbl = "same-side" if same_dir else "flip"
+                        self._log_blocked_once(
+                            ("CD", str(signal_type), str(setup_reason)),
+                            f"Blocked {signal_type} ({setup_reason}): Re-entry {lbl} cooldown {int(gap_s)}s < {int(req_cd)}s",
+                        )
+                        return False
+                except Exception:
+                    pass
+
+        veto_fn = getattr(self, "brain_veto_fn", None)
+        if callable(veto_fn):
+            ok, why = veto_fn(signal_type, setup_reason)
+            if not ok:
+                self.last_open_blocked = True
+                self._log_blocked_once(
+                    ("VETO", str(signal_type), str(why)),
+                    f"Brain Co-Pilot Veto blocked {signal_type} ({setup_reason}): {why}",
+                )
+                return False
+        return True
+
+    def can_open_trade(self, signal_type: str, setup_reason: str = "") -> bool:
+        if self.get_open_trade():
+            return False
+        if len(self.get_today_trades()) >= int(self.cfg.get("max_trades_per_day", 2)):
+            return False
+        return self._check_entry_guards(signal_type, setup_reason)
+
     def open_trade(self, signal_type: str, option_type: str, strike: int, security_id: str, ltp: float, custom_sl: float = None, meta: dict = None):
         if ltp <= 0 or self.get_open_trade():
             return None
         if len(self.get_today_trades()) >= int(self.cfg.get("max_trades_per_day", 2)):
+            return None
+        if not self._check_entry_guards(signal_type, str((meta or {}).get("setup_reason") or "")):
             return None
 
         qty = int(self.cfg.get("lot_size", 65)) * int(self.cfg.get("lots", 1))
