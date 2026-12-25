@@ -1587,105 +1587,172 @@ class SignalEngine:
             return []
         if not hasattr(self, "_candle_cache"):
             self._candle_cache = {}
-        now_ts = datetime.now(IST).timestamp()
+        from datetime import timedelta
+        import sqlite3
+
+        now_dt = datetime.now(IST)
+        now_ts = now_dt.timestamp()
+        today_str = now_dt.strftime("%Y-%m-%d")
+        now_hm = now_dt.strftime("%H:%M")
         ckey = f"{leg_key}:{info['security_id']}"
         cached = self._candle_cache.get(ckey)
         merged = dict(cached[1]) if (cached and now_ts - cached[0] < 30.0) else {}
-        if not merged:
+
+        # Respect DhanErrorGuard if present (never fire REST calls while AUTH_PAUSED / RATE_LIMITED)
+        eg = getattr(self, "err_guard", None)
+        rest_allowed = True
+        if eg is not None:
+            try:
+                if hasattr(eg, "is_auth_paused") and eg.is_auth_paused():
+                    rest_allowed = False
+                elif hasattr(eg, "can_call_rest") and not eg.can_call_rest():
+                    rest_allowed = False
+            except Exception:
+                pass
+
+        def _parse_dhan_bars(d: dict, resample_3m: bool = False):
+            ts_l = d.get("timestamp") or []
+            op_l, hi_l = d.get("open") or [], d.get("high") or []
+            lo_l, cl_l = d.get("low") or [], d.get("close") or []
+            raw = []
+            for i in range(min(len(ts_l), len(op_l), len(hi_l), len(lo_l), len(cl_l))):
+                if None in (ts_l[i], op_l[i], hi_l[i], lo_l[i], cl_l[i]):
+                    continue
+                o, h, l, c = float(op_l[i]), float(hi_l[i]), float(lo_l[i]), float(cl_l[i])
+                if min(o, h, l, c) <= 0:
+                    continue
+                raw.append((int(ts_l[i]), o, h, l, c))
+            raw.sort(key=lambda x: x[0])
+            by_date = {}
+            for t_raw, o, h, l, c in raw:
+                dt = datetime.fromtimestamp(t_raw, tz=IST)
+                hm = dt.strftime("%H:%M")
+                if not ("09:15" <= hm <= "15:30"):
+                    continue
+                d_str = dt.strftime("%Y-%m-%d")
+                if resample_3m:
+                    fl = dt.replace(minute=(dt.minute // 3) * 3, second=0, microsecond=0)
+                    t_key = int(fl.timestamp()) + 19800
+                else:
+                    t_key = t_raw + 19800
+                day_map = by_date.setdefault(d_str, {})
+                if t_key not in day_map:
+                    day_map[t_key] = {"time": t_key, "open": o, "high": h, "low": l, "close": c}
+                else:
+                    b = day_map[t_key]
+                    b["high"] = max(b["high"], h)
+                    b["low"] = min(b["low"], l)
+                    b["close"] = c
+            return by_date
+
+        # 1) Today intraday candles: official interval "1" resampled locally to 3m (skip before 09:15 or weekends)
+        if not merged and rest_allowed and now_dt.weekday() < 5 and now_hm >= "09:15":
             try:
                 headers = get_headers(self.cfg)
-                today_str = datetime.now(IST).strftime("%Y-%m-%d")
                 payload = {
                     "securityId": str(info["security_id"]),
                     "exchangeSegment": info["segment"],
                     "instrument": "INDEX" if info["segment"] == "IDX_I" else "OPTIDX",
-                    "interval": "3",
+                    "interval": "1",
                     "oi": False,
                     "fromDate": f"{today_str} 09:15:00",
                     "toDate": f"{today_str} 15:30:00",
                 }
-                r = requests.post(
-                    "https://api.dhan.co/v2/charts/intraday",
-                    headers=headers,
-                    json=payload,
-                    timeout=4,
-                )
+                r = requests.post("https://api.dhan.co/v2/charts/intraday", headers=headers, json=payload, timeout=5)
                 if r.status_code == 200:
-                    d = r.json()
-                    ts_l = d.get("timestamp") or []
-                    op_l, hi_l = d.get("open") or [], d.get("high") or []
-                    lo_l, cl_l = d.get("low") or [], d.get("close") or []
-                    for i in range(min(len(ts_l), len(op_l), len(hi_l), len(lo_l), len(cl_l))):
-                        if None in (op_l[i], hi_l[i], lo_l[i], cl_l[i]):
-                            continue
-                        o, h, l, c = float(op_l[i]), float(hi_l[i]), float(lo_l[i]), float(cl_l[i])
-                        if min(o, h, l, c) <= 0:
-                            continue
-                        hm = datetime.fromtimestamp(int(ts_l[i]), tz=IST).strftime("%H:%M")
-                        if not ("09:15" <= hm <= "15:30"):
-                            continue
-                        t = int(ts_l[i]) + 19800
-                        merged[t] = {"time": t, "open": o, "high": h, "low": l, "close": c}
-                if merged:
-                    self._candle_cache[ckey] = (now_ts, dict(merged))
+                    by_d = _parse_dhan_bars(r.json(), resample_3m=True)
+                    if today_str in by_d and by_d[today_str]:
+                        merged = dict(by_d[today_str])
+                        self._candle_cache[ckey] = (now_ts, dict(merged))
             except Exception:
                 if cached:
                     merged = dict(cached[1])
+
+        # 2) Overlay live in-memory WebSocket 3m candles
         for c in list(self.hist_candles.get(leg_key, [])):
             if c.open > 0 and c.close > 0:
                 merged[c.time] = c.to_dict()
         cur = self.cur_candles.get(leg_key)
         if cur and cur.open > 0 and cur.close > 0:
             merged[cur.time] = cur.to_dict()
+
+        # 3) Pre-open / Holiday fallback: ONE 7-day interval="5" call -> strictly pick max(trading_date)
         if not merged:
-            pre_key = f"{ckey}:preopen"
+            pre_key = f"{ckey}:preopen_v2"
             pre_cached = self._candle_cache.get(pre_key)
             if pre_cached and now_ts - pre_cached[0] < 300.0:
                 return list(pre_cached[1])
-            try:
-                from datetime import timedelta
-                headers = get_headers(self.cfg)
-                base_dt = datetime.now(IST)
-                for back_days in range(1, 6):
-                    prev_str = (base_dt - timedelta(days=back_days)).strftime("%Y-%m-%d")
-                    for iv, take_n in (("3", 5), ("5", 3)):
-                        r_prev = requests.post(
-                            "https://api.dhan.co/v2/charts/intraday",
-                            headers=headers,
-                            json={
-                                "securityId": str(info["security_id"]),
-                                "exchangeSegment": info["segment"],
-                                "instrument": "INDEX" if info["segment"] == "IDX_I" else "OPTIDX",
-                                "interval": iv,
-                                "oi": False,
-                                "fromDate": f"{prev_str} 09:15:00",
-                                "toDate": f"{prev_str} 15:30:00",
-                            },
-                            timeout=4,
-                        )
-                        if r_prev.status_code == 200:
-                            dp = r_prev.json()
-                            ts_p = dp.get("timestamp") or []
-                            op_p, hi_p = dp.get("open") or [], dp.get("high") or []
-                            lo_p, cl_p = dp.get("low") or [], dp.get("close") or []
-                            prev_bars = {}
-                            for i in range(min(len(ts_p), len(op_p), len(hi_p), len(lo_p), len(cl_p))):
-                                if None in (op_p[i], hi_p[i], lo_p[i], cl_p[i]):
-                                    continue
-                                o, h, l, c = float(op_p[i]), float(hi_p[i]), float(lo_p[i]), float(cl_p[i])
-                                if min(o, h, l, c) <= 0:
-                                    continue
-                                hm = datetime.fromtimestamp(int(ts_p[i]), tz=IST).strftime("%H:%M")
-                                if not ("15:15" <= hm <= "15:30"):
-                                    continue
-                                t = int(ts_p[i]) + 19800
-                                prev_bars[t] = {"time": t, "open": o, "high": h, "low": l, "close": c}
-                            if prev_bars:
-                                out_prev = [prev_bars[k] for k in sorted(prev_bars.keys())][-take_n:]
-                                self._candle_cache[pre_key] = (now_ts, out_prev)
-                                return out_prev
-            except Exception:
-                pass
+
+            best_date = ""
+            out_prev = []
+
+            if rest_allowed:
+                try:
+                    headers = get_headers(self.cfg)
+                    from_str = (now_dt - timedelta(days=7)).strftime("%Y-%m-%d")
+                    r_prev = requests.post(
+                        "https://api.dhan.co/v2/charts/intraday",
+                        headers=headers,
+                        json={
+                            "securityId": str(info["security_id"]),
+                            "exchangeSegment": info["segment"],
+                            "instrument": "INDEX" if info["segment"] == "IDX_I" else "OPTIDX",
+                            "interval": "5",
+                            "oi": False,
+                            "fromDate": f"{from_str} 09:15:00",
+                            "toDate": f"{today_str} 15:30:00",
+                        },
+                        timeout=5,
+                    )
+                    if r_prev.status_code == 200:
+                        by_d = _parse_dhan_bars(r_prev.json(), resample_3m=False)
+                        if by_d:
+                            best_date = max(by_d.keys())
+                            day_bars = [by_d[best_date][k] for k in sorted(by_d[best_date].keys())]
+                            close_bars = [
+                                b for b in day_bars
+                                if "15:15" <= datetime.fromtimestamp(b["time"] - 19800, tz=IST).strftime("%H:%M") <= "15:30"
+                            ]
+                            out_prev = close_bars[-3:] if close_bars else day_bars[-5:]
+                except Exception:
+                    pass
+
+            # Safety net for NIFTY_SPOT: if DhanHQ lagged behind local oi_snapshots, build closing 3m bars from DB
+            if leg_key == "NIFTY_SPOT" and self.cfg.get("db_path"):
+                try:
+                    conn = sqlite3.connect(self.cfg["db_path"], timeout=3.0)
+                    row = conn.execute("SELECT MAX(trade_date) FROM oi_snapshots WHERE spot > 0").fetchone()
+                    db_date = str(row[0] or "") if row else ""
+                    if db_date and (not best_date or db_date > best_date):
+                        srows = conn.execute(
+                            "SELECT ts, spot FROM oi_snapshots WHERE trade_date = ? AND spot > 0 ORDER BY id ASC",
+                            (db_date,),
+                        ).fetchall()
+                        db_bars = {}
+                        for ts_s, sp_v in srows:
+                            hm_s = str(ts_s or "")[:5]
+                            if not ("15:15" <= hm_s <= "15:30"):
+                                continue
+                            dt_s = datetime.strptime(f"{db_date} {hm_s}", "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+                            fl = dt_s.replace(minute=(dt_s.minute // 3) * 3, second=0, microsecond=0)
+                            tk = int(fl.timestamp()) + 19800
+                            sp_f = float(sp_v)
+                            if tk not in db_bars:
+                                db_bars[tk] = {"time": tk, "open": sp_f, "high": sp_f, "low": sp_f, "close": sp_f}
+                            else:
+                                db_bars[tk]["high"] = max(db_bars[tk]["high"], sp_f)
+                                db_bars[tk]["low"] = min(db_bars[tk]["low"], sp_f)
+                                db_bars[tk]["close"] = sp_f
+                        if db_bars:
+                            out_prev = [db_bars[k] for k in sorted(db_bars.keys())][-5:]
+                    conn.close()
+                except Exception:
+                    pass
+
+            if out_prev:
+                self._candle_cache[pre_key] = (now_ts, out_prev)
+                return out_prev
+
         return [merged[k] for k in sorted(merged.keys())]
 
     def _is_dhan_market_session(self) -> bool:
