@@ -346,6 +346,23 @@ class SignalEngine:
             self.levels["oi_pcr_trend"] = pcr_trend
             self.levels["oi_call_wall"] = max_ce_oi[1]
             self.levels["oi_put_wall"] = max_pe_oi[1]
+            # v2.4: Track nearest intraday Chg-OI Put/Call walls & broken/flipped strikes (0 extra API calls)
+            if getattr(self, "brain", None) is not None and hasattr(self.brain, "update_chg_oi_walls"):
+                try:
+                    _spot_oc = float(self.prices.get("NIFTY_SPOT") or self.levels.get("atm_strike") or 0.0)
+                    _now_oc = datetime.now(IST)
+                    _cw_res = self.brain.update_chg_oi_walls(
+                        oc, _spot_oc, _now_oc.strftime("%H:%M"), _now_oc.strftime("%Y-%m-%d"), now_ts=now_ts
+                    )
+                    self.levels["oi_chg_walls"] = _cw_res
+                    self.levels["oi_chg_call_wall"] = int((_cw_res.get("nearest_res") or {}).get("strike") or (_cw_res.get("chg_call_wall") or {}).get("strike") or 0)
+                    self.levels["oi_chg_put_wall"] = int((_cw_res.get("nearest_sup") or {}).get("strike") or (_cw_res.get("chg_put_wall") or {}).get("strike") or 0)
+                    for _brk in (_cw_res.get("new_breaks") or []):
+                        self.trader.log_event("WALL-BRK", _brk["msg"])
+                        if self.notifier and bool(self.cfg.get("brain_wall_break_tg_alert", True)) and hasattr(self.notifier, "send_async"):
+                            self.notifier.send_async(_brk["tg_msg"])
+                except Exception:
+                    pass
             self.levels["oi_max_pain"] = max_pain_strike
             self.levels["oi_ce_chg_cr"] = round(chg_ce_oi / 1e7, 2)
             self.levels["oi_pe_chg_cr"] = round(chg_pe_oi / 1e7, 2)

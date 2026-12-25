@@ -8,14 +8,16 @@ IST = ZoneInfo("Asia/Kolkata")
 
 class NiftyBrain:
     """
-    Stateful day-narrative engine for NIFTY 50 options trading (v2.3 — Wall Clearance + Co-Pilot Veto).
-    Tracks four human-style checks using only existing app data:
+    Stateful day-narrative engine for NIFTY 50 options trading (v2.4 — Intraday Chg-OI Walls + Broken-Strike Tracker).
+    Tracks five human-style checks using only existing app data (zero extra API calls):
       1. Daily & Active-Leg Fuel Tank (prevents permanent 72% freeze on trend/expiry & reversal legs)
       2. Opening Memory & Latched Day Thesis (TZ-/TZ+ bounces + intraday short-covering reversals)
-      3. Complete Structural Walls (TZ, CPR R4/S4, BEP, ALL AC S1-S3/R1-R3, OI walls,
-         AND Live Top-OI Half-Straddle RES/SUP) with 15pt decisive wall-clearance (fixes 3pt ping-pong)
-         + Top-3 Half-Straddle profit-book/trail warning
-      4. Brain Co-Pilot Veto (blocks counter-trend & NO_CHASE_FLOOR/ROOF ERZ trades without opening
+      3. Complete Structural Walls (TZ, CPR R4/S4, BEP, ALL AC S1-S3/R1-R3, Total OI walls,
+         Live Top-OI Half-Straddle RES/SUP, AND Nearest Intraday Chg-OI Support/Resistance)
+         with 15pt decisive wall-clearance (fixes 3pt ping-pong) + Top-3 HS profit-book/trail warning
+      4. Live Broken/Flipped Strike Detector (tracks per-strike intraday Chg-OI peaks & immediately
+         flags 25,450 / 25,400 Put or Call walls breaking & flipping, hours before total-OI walls snap)
+      5. Brain Co-Pilot Veto (blocks counter-trend & NO_CHASE_FLOOR/ROOF ERZ trades without opening
          autonomous trades) + 300s same-bias alert cooldown
     """
 
@@ -69,8 +71,261 @@ class NiftyBrain:
         self.rev_anchor_high = 0.0
         self.leg_anchor_spot = 0.0
         self._last_oi_sig = None
+        # v2.4: Intraday Chg-OI Strike Walls & Broken/Flipped Strike Memory
+        self.strike_ce_chg_peak = {}
+        self.strike_pe_chg_peak = {}
+        self.chg_oi_walls = {}
+        self.wall_break_alert_ts = {}
+        self.wall_break_history = []
 
-    def _extract_walls(self, levels: dict, src: dict = None):
+    def update_chg_oi_walls(
+        self,
+        oc: dict,
+        spot: float,
+        now_hm: str,
+        trade_date: str,
+        now_ts: float = None,
+    ) -> dict:
+        """
+        Analyze live per-strike Intraday Change-in-OI (oi - previous_oi) directly from the
+        already-fetched DhanHQ option chain dict (zero extra API calls).
+        Detects:
+          - Nearest active intraday Put Support & Call Resistance strikes
+          - Strongest intraday Chg-OI Put Wall & Call Wall
+          - Broken / flipped Put supports (SUP -> RES) and Call resistances (RES -> SUP),
+            catching both net-negative unwinding AND sharp drops from today's intraday OI peak.
+        """
+        if trade_date and self.trade_date != trade_date:
+            self._reset_day(trade_date)
+
+        if not oc or spot <= 0:
+            return dict(self.chg_oi_walls)
+
+        now = float(now_ts if now_ts is not None else time.time())
+        max_dist = float(self.cfg.get("brain_chg_wall_range_pts", 400.0))
+        min_defend = int(self.cfg.get("brain_chg_min_defend_oi", 300000))
+        min_unwind = int(self.cfg.get("brain_chg_min_unwind_oi", 200000))
+        peak_unwind = int(self.cfg.get("brain_chg_peak_unwind_oi", 300000))
+        min_flip = int(self.cfg.get("brain_chg_min_flip_oi", 300000))
+        brk_cd = float(self.cfg.get("brain_wall_break_cooldown_sec", 900.0))
+
+        parsed = []
+        for k, legs in oc.items():
+            try:
+                st = int(round(float(k)))
+            except Exception:
+                continue
+            if abs(st - spot) > max_dist:
+                continue
+            ce = (legs or {}).get("ce") or {}
+            pe = (legs or {}).get("pe") or {}
+            c_oi = int(ce.get("oi") or 0)
+            p_oi = int(pe.get("oi") or 0)
+            c_prev = int(ce.get("previous_oi") or 0)
+            p_prev = int(pe.get("previous_oi") or 0)
+            ce_chg = (c_oi - c_prev) if c_prev > 0 else 0
+            pe_chg = (p_oi - p_prev) if p_prev > 0 else 0
+
+            # Track intraday per-strike positive OI build peaks (catches intraday reversals even while net Chg-OI > 0)
+            if ce_chg > self.strike_ce_chg_peak.get(st, 0):
+                self.strike_ce_chg_peak[st] = ce_chg
+            if pe_chg > self.strike_pe_chg_peak.get(st, 0):
+                self.strike_pe_chg_peak[st] = pe_chg
+
+            ce_drop = max(0, self.strike_ce_chg_peak.get(st, 0) - ce_chg)
+            pe_drop = max(0, self.strike_pe_chg_peak.get(st, 0) - pe_chg)
+            parsed.append({
+                "strike": st,
+                "ce_oi": c_oi,
+                "pe_oi": p_oi,
+                "ce_chg": ce_chg,
+                "pe_chg": pe_chg,
+                "ce_drop": ce_drop,
+                "pe_drop": pe_drop,
+            })
+
+        if not parsed:
+            return dict(self.chg_oi_walls)
+
+        # 1. Detect Broken / Flipped Strikes
+        broken_sups = []  # Put support broken -> flipped to Call resistance (spot at or below strike)
+        broken_ress = []  # Call resistance broken -> flipped to Put support (spot at or above strike)
+        broken_sup_set = set()
+        broken_res_set = set()
+
+        for row in parsed:
+            st = row["strike"]
+            ce_chg, pe_chg = row["ce_chg"], row["pe_chg"]
+            ce_drop, pe_drop = row["ce_drop"], row["pe_drop"]
+
+            # Put support breaking right at/above Spot (e.g. 25,450 / 25,400 cracking on the way down)
+            if (spot - 10.0) <= st <= (spot + 250.0):
+                pe_unwinding = (pe_chg <= -min_unwind) or (pe_drop >= peak_unwind)
+                ce_piling = (ce_chg >= min_flip) and (ce_chg > pe_chg)
+                if pe_unwinding and ce_piling:
+                    broken_sup_set.add(st)
+                    broken_sups.append({
+                        "strike": st,
+                        "pe_chg": pe_chg,
+                        "ce_chg": ce_chg,
+                        "pe_chg_l": round(pe_chg / 1e5, 1),
+                        "ce_chg_l": round(ce_chg / 1e5, 1),
+                        "pe_drop_l": round(pe_drop / 1e5, 1),
+                    })
+
+            # Call resistance breaking right at/below Spot (e.g. 25,400 / 25,450 cracking on a rally)
+            if (spot - 250.0) <= st <= (spot + 10.0):
+                ce_unwinding = (ce_chg <= -min_unwind) or (ce_drop >= peak_unwind)
+                pe_piling = (pe_chg >= min_flip) and (pe_chg > ce_chg)
+                if ce_unwinding and pe_piling:
+                    broken_res_set.add(st)
+                    broken_ress.append({
+                        "strike": st,
+                        "ce_chg": ce_chg,
+                        "pe_chg": pe_chg,
+                        "ce_chg_l": round(ce_chg / 1e5, 1),
+                        "pe_chg_l": round(pe_chg / 1e5, 1),
+                        "ce_drop_l": round(ce_drop / 1e5, 1),
+                    })
+
+        # Sort broken strikes nearest to Spot first
+        broken_sups.sort(key=lambda x: abs(x["strike"] - spot))
+        broken_ress.sort(key=lambda x: abs(x["strike"] - spot))
+
+        # 2. Nearest Active Intraday Put Support & Call Resistance
+        sup_cands = [
+            r for r in parsed
+            if r["strike"] <= spot + 15.0
+            and r["strike"] not in broken_sup_set
+            and r["pe_chg"] >= min_defend
+            and r["pe_chg"] > r["ce_chg"]
+            and r["pe_drop"] < peak_unwind
+        ]
+        res_cands = [
+            r for r in parsed
+            if r["strike"] >= spot - 15.0
+            and r["strike"] not in broken_res_set
+            and r["ce_chg"] >= min_defend
+            and r["ce_chg"] > r["pe_chg"]
+            and r["ce_drop"] < peak_unwind
+        ]
+
+        nearest_sup_row = max(sup_cands, key=lambda x: x["strike"]) if sup_cands else None
+        nearest_res_row = min(res_cands, key=lambda x: x["strike"]) if res_cands else None
+
+        # Strongest intraday Chg-OI Put & Call walls (within max_dist on their respective sides)
+        pe_wall_cands = [
+            r for r in parsed
+            if r["strike"] <= spot + 25.0 and r["strike"] not in broken_sup_set and r["pe_chg"] >= min_defend
+        ]
+        ce_wall_cands = [
+            r for r in parsed
+            if r["strike"] >= spot - 25.0 and r["strike"] not in broken_res_set and r["ce_chg"] >= min_defend
+        ]
+        top_pe_row = max(pe_wall_cands, key=lambda x: x["pe_chg"]) if pe_wall_cands else None
+        top_ce_row = max(ce_wall_cands, key=lambda x: x["ce_chg"]) if ce_wall_cands else None
+
+        def _fmt_wall(r, side_key):
+            if not r:
+                return {}
+            val = r["pe_chg"] if side_key == "pe" else r["ce_chg"]
+            opp = r["ce_chg"] if side_key == "pe" else r["pe_chg"]
+            return {
+                "strike": r["strike"],
+                "chg": val,
+                "chg_l": round(val / 1e5, 1),
+                "opp_chg_l": round(opp / 1e5, 1),
+            }
+
+        nearest_sup = _fmt_wall(nearest_sup_row, "pe")
+        nearest_res = _fmt_wall(nearest_res_row, "ce")
+        chg_put_wall = _fmt_wall(top_pe_row, "pe")
+        chg_call_wall = _fmt_wall(top_ce_row, "ce")
+
+        # 3. Emit deduplicated new break events (15-min per-strike cooldown; near-spot active market hours only)
+        new_breaks = []
+        alert_dist = float(self.cfg.get("brain_wall_break_alert_dist_pts", 125.0))
+        in_mkt = ("09:20" <= now_hm <= "15:25")
+        if in_mkt:
+            for item in broken_sups[:3]:
+                st = item["strike"]
+                if abs(st - spot) > alert_dist:
+                    continue
+                akey = ("SUP_BROKEN", st)
+                if (now - self.wall_break_alert_ts.get(akey, 0.0)) >= brk_cd:
+                    self.wall_break_alert_ts[akey] = now
+                    drop_note = f" (peak -{item['pe_drop_l']:.1f}L)" if item["pe_chg_l"] > -2.0 and item["pe_drop_l"] > 0 else ""
+                    nxt_s = nearest_sup.get("strike") or chg_put_wall.get("strike") or 0
+                    nxt_txt = f" | Next Chg-SUP: {nxt_s}" if nxt_s else " | No near Chg-SUP"
+                    msg = (
+                        f"SUP BROKEN -> RES: {st} (PE {item['pe_chg_l']:+.1f}L{drop_note}, "
+                        f"CE {item['ce_chg_l']:+.1f}L) @ Spot {spot:.1f}{nxt_txt}"
+                    )
+                    tg_msg = (
+                        f"🧱 <b>INTRA CHG-OI SUPPORT BROKEN</b>\n"
+                        f"<b>{st} SUP → RES</b> @ Spot {spot:.1f}\n"
+                        f"PE Chg: <b>{item['pe_chg_l']:+.1f}L</b>{drop_note} | CE Writers: <b>{item['ce_chg_l']:+.1f}L</b>"
+                        f"{nxt_txt}\n"
+                        f"🕒 <i>{now_hm} IST</i>"
+                    )
+                    ev = {"ts": now_hm, "kind": "SUP_BROKEN", "strike": st, "msg": msg, "tg_msg": tg_msg}
+                    new_breaks.append(ev)
+                    self.wall_break_history.append({"ts": now_hm, "kind": "SUP_BROKEN", "strike": st, "label": f"{st} SUP→RES"})
+
+            for item in broken_ress[:3]:
+                st = item["strike"]
+                if abs(st - spot) > alert_dist:
+                    continue
+                akey = ("RES_BROKEN", st)
+                if (now - self.wall_break_alert_ts.get(akey, 0.0)) >= brk_cd:
+                    self.wall_break_alert_ts[akey] = now
+                    drop_note = f" (peak -{item['ce_drop_l']:.1f}L)" if item["ce_chg_l"] > -2.0 and item["ce_drop_l"] > 0 else ""
+                    nxt_r = nearest_res.get("strike") or chg_call_wall.get("strike") or 0
+                    nxt_txt = f" | Next Chg-RES: {nxt_r}" if nxt_r else " | No near Chg-RES"
+                    msg = (
+                        f"RES BROKEN -> SUP: {st} (CE {item['ce_chg_l']:+.1f}L{drop_note}, "
+                        f"PE {item['pe_chg_l']:+.1f}L) @ Spot {spot:.1f}{nxt_txt}"
+                    )
+                    tg_msg = (
+                        f"🚀 <b>INTRA CHG-OI RESISTANCE BROKEN</b>\n"
+                        f"<b>{st} RES → SUP</b> @ Spot {spot:.1f}\n"
+                        f"CE Chg: <b>{item['ce_chg_l']:+.1f}L</b>{drop_note} | PE Writers: <b>{item['pe_chg_l']:+.1f}L</b>"
+                        f"{nxt_txt}\n"
+                        f"🕒 <i>{now_hm} IST</i>"
+                    )
+                    ev = {"ts": now_hm, "kind": "RES_BROKEN", "strike": st, "msg": msg, "tg_msg": tg_msg}
+                    new_breaks.append(ev)
+                    self.wall_break_history.append({"ts": now_hm, "kind": "RES_BROKEN", "strike": st, "label": f"{st} RES→SUP"})
+
+            if len(self.wall_break_history) > 12:
+                self.wall_break_history = self.wall_break_history[-12:]
+
+        # Build concise dashboard summary
+        sup_lbl = f"S:{nearest_sup['strike']}({nearest_sup['chg_l']:+.1f}L)" if nearest_sup else "S:None"
+        res_lbl = f"R:{nearest_res['strike']}({nearest_res['chg_l']:+.1f}L)" if nearest_res else "R:None"
+        parts = [sup_lbl, res_lbl]
+        if broken_sups:
+            parts.append("BrkSUP:" + ",".join(str(x["strike"]) for x in broken_sups[:3]))
+        if broken_ress:
+            parts.append("BrkRES:" + ",".join(str(x["strike"]) for x in broken_ress[:3]))
+
+        self.chg_oi_walls = {
+            "ts": now_hm,
+            "spot": round(spot, 1),
+            "nearest_sup": nearest_sup,
+            "nearest_res": nearest_res,
+            "chg_put_wall": chg_put_wall,
+            "chg_call_wall": chg_call_wall,
+            "broken_sups": broken_sups[:4],
+            "broken_ress": broken_ress[:4],
+            "summary": " | ".join(parts),
+            "history": self.wall_break_history[-6:],
+        }
+        out = dict(self.chg_oi_walls)
+        out["new_breaks"] = new_breaks
+        return out
+
+    def _extract_walls(self, levels: dict, src: dict = None, spot: float = 0.0):
         tz_lo = float(levels.get("tz_low") or 0.0)
         tz_hi = float(levels.get("tz_high") or 0.0)
         bep_lo = float(levels.get("bep_lower") or 0.0)
@@ -91,6 +346,19 @@ class NiftyBrain:
         hs_res = float(top_hs.get("res") or 0.0)
         hs_sup = float(top_hs.get("sup") or 0.0)
 
+        # v2.4: Integrate Intraday Chg-OI Walls & Flipped Broken Strikes
+        # (Only during live updates, not DB replay where oi_override lacks per-strike chain)
+        cw_data = (levels.get("oi_chg_walls") or self.chg_oi_walls) if src is None else {}
+        min_wall_oi = int(self.cfg.get("brain_chg_wall_min_oi", 500000))
+        brk_sup_strikes = {int(x["strike"]) for x in (cw_data.get("broken_sups") or []) if x.get("strike")}
+        brk_res_strikes = {int(x["strike"]) for x in (cw_data.get("broken_ress") or []) if x.get("strike")}
+
+        # Strip stale total-OI walls that have already broken intraday!
+        if pw > 0 and int(round(pw)) in brk_sup_strikes:
+            pw = 0.0
+        if cw > 0 and int(round(cw)) in brk_res_strikes:
+            cw = 0.0
+
         res_lvls = [tz_hi, float(cpr.get("r4") or 0.0), bep_hi, cw, hs_res]
         for item in (act.get("res") or []):
             lv = float((item or {}).get("level") or 0.0)
@@ -102,6 +370,23 @@ class NiftyBrain:
             lv = float((item or {}).get("level") or 0.0)
             if lv > 0:
                 sup_lvls.append(lv)
+
+        # Add high-conviction active Intraday Chg-OI walls (>= 5L default) + flipped broken strikes
+        for key in ("nearest_res", "chg_call_wall"):
+            w = cw_data.get(key) or {}
+            if int(w.get("chg") or 0) >= min_wall_oi and float(w.get("strike") or 0) > 0:
+                res_lvls.append(float(w["strike"]))
+        for key in ("nearest_sup", "chg_put_wall"):
+            w = cw_data.get(key) or {}
+            if int(w.get("chg") or 0) >= min_wall_oi and float(w.get("strike") or 0) > 0:
+                sup_lvls.append(float(w["strike"]))
+
+        for st in brk_sup_strikes:
+            if spot <= 0 or st <= spot + 200.0:
+                res_lvls.append(float(st))
+        for st in brk_res_strikes:
+            if spot <= 0 or st >= spot - 200.0:
+                sup_lvls.append(float(st))
 
         ceilings = sorted({round(v, 2) for v in res_lvls if v > 0})
         floors = sorted({round(v, 2) for v in sup_lvls if v > 0}, reverse=True)
@@ -188,7 +473,7 @@ class NiftyBrain:
             return self.to_dict()
 
         src = oi_override if oi_override is not None else levels
-        tz_lo, tz_hi, bep_lo, bep_hi, ceilings, floors = self._extract_walls(levels, src=src)
+        tz_lo, tz_hi, bep_lo, bep_hi, ceilings, floors = self._extract_walls(levels, src=src, spot=spot)
         atm = float(levels.get("atm_strike") or 0.0)
         is_expiry = (str(levels.get("expiry") or "") == trade_date)
         exp_rng = max(180.0, float(levels.get("straddle_sum") or levels.get("erz_total_range") or 240.0))
@@ -263,7 +548,7 @@ class NiftyBrain:
             if (max(win_spots) - min(win_spots)) <= 50.0:
                 self.leg_anchor_spot = round(sum(win_spots[-10:]) / len(win_spots[-10:]), 1)
 
-        # 2. Nearest structural ceiling / floor (includes Live Top-OI Half-Straddle RES/SUP)
+        # 2. Nearest structural ceiling / floor (includes Live Top-OI HS + Intraday Chg-OI walls)
         # Keep an active wall in view until Spot decisively clears it by wall_clear (default 15 pts),
         # preventing 3pt boundary ping-pong (e.g. 25,276 <-> 25,000) while allowing clean post-break retests.
         wall_clear = float(self.cfg.get("brain_wall_clear_pts", 15.0))
@@ -496,6 +781,16 @@ class NiftyBrain:
         if self.hs_trail_note and self.action not in ("WAITING_OI", "WATCH_OPEN"):
             self.story = f"{self.story} [{self.hs_trail_note}]"
 
+        # Append active broken-strike summary note (if any near Spot)
+        cw_now = (levels.get("oi_chg_walls") or self.chg_oi_walls) if oi_override is None else {}
+        if cw_now and self.action not in ("WAITING_OI", "WATCH_OPEN"):
+            bs_list = [str(x["strike"]) for x in (cw_now.get("broken_sups") or [])[:2]]
+            br_list = [str(x["strike"]) for x in (cw_now.get("broken_ress") or [])[:2]]
+            if bs_list:
+                self.story = f"{self.story} [Brk SUP→RES: {','.join(bs_list)}]"
+            elif br_list:
+                self.story = f"{self.story} [Brk RES→SUP: {','.join(br_list)}]"
+
         if record_history:
             key = f"{self.day_bias}|{self.action}"
             if not self.phase_history or self.phase_history[-1]["key"] != key:
@@ -520,7 +815,6 @@ class NiftyBrain:
             return False
         now = float(now_ts if now_ts is not None else time.time())
         cooldown = float(self.cfg.get("brain_alert_cooldown_sec", 300.0))
-        # Always allow instant alert when main directional bias changes; throttle same-bias sub-action toggles (300s)
         bias_changed = (self.day_bias != self.last_alert_bias)
         if not bias_changed and (now - self.last_alert_ts) < cooldown:
             return False
@@ -541,11 +835,6 @@ class NiftyBrain:
         spot_hist: list,
         now_hm: str,
     ):
-        """
-        Evaluates whether a clean closed 3-minute NIFTY Spot candle confirms
-        a directional setup inside an active Brain zone.
-        Returns (side, opt_type, setup_reason) or None.
-        """
         start_hm = str(self.cfg.get("brain_trade_start", "09:20"))
         end_hm = str(self.cfg.get("brain_trade_end", "14:45"))
         if not (start_hm <= now_hm <= end_hm):
@@ -608,7 +897,6 @@ class NiftyBrain:
         now_ts: float,
         now_hms: str,
     ):
-        """Record a read-only hypothetical Brain call (never opens any trade)."""
         cooldown = float(self.cfg.get("brain_watch_call_cooldown_sec", 600.0))
         if (now_ts - self.last_shadow_ts) < cooldown:
             return None
@@ -688,6 +976,8 @@ class NiftyBrain:
             "room_dn": self.room_dn,
             "top_oi_hs": self.top_oi_hs,
             "hs_trail_note": self.hs_trail_note,
+            "chg_oi_walls": self.chg_oi_walls,
+            "wall_break_history": self.wall_break_history[-6:],
             "allow_ce": self.allow_ce,
             "allow_pe": self.allow_pe,
             "ce_peak": round(self.ce_peak, 2),
