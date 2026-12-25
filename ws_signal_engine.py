@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 import websockets
 from levels_engine import get_headers
+from open_drive_watch import OpenDriveWatch
 from nifty_brain import NiftyBrain
 from short_covering_radar import ShortCoveringRadar
 from dhan_error_handler import DhanErrorGuard, DhanDisconnectError
@@ -1094,6 +1095,19 @@ class SignalEngine:
             if "09:15" <= now_hm <= "09:18" or float(self.levels.get("today_erz_pe_iv") or 0.0) <= 0:
                 self.levels["today_erz_pe_iv"] = float(round(max(10.0, float(self.levels["erz_pe_strike"]) - live_fut)))
         self.levels["live_straddle_mid"] = round((atm_ce + atm_pe) / 2.0, 2)
+        # v2.5: Watch-Only OPEN-DRIVE (09:16:30–09:28:00) shadow logger (zero impact on active ERZ engine)
+        if bool(self.cfg.get("open_drive_watch_only", True)):
+            try:
+                if getattr(self, "open_drive", None) is None:
+                    self.open_drive = OpenDriveWatch(self.cfg)
+                _od_events = self.open_drive.on_tick(spot, live_fut, atm_ce, atm_pe, erz_ce, erz_pe, self.levels)
+                self.levels["open_drive"] = self.open_drive.to_dict()
+                for _odev in _od_events:
+                    self.trader.log_event(_odev["level"], _odev["msg"])
+                    if _odev.get("tg_msg") and self.notifier and bool(self.cfg.get("open_drive_tg_alert", True)) and hasattr(self.notifier, "send_async"):
+                        self.notifier.send_async(_odev["tg_msg"])
+            except Exception:
+                pass
         if not float(self.levels.get("straddle_mid") or 0) and float(self.levels.get("straddle_sum") or 0) > 0:
             self.levels["straddle_mid"] = float(round(float(self.levels["straddle_sum"]) / 2.0))
         self.levels["live_straddle_sum"] = round(atm_ce + atm_pe, 2)

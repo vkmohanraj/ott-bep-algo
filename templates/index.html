@@ -93,6 +93,7 @@
       <span>Walls: <strong id="dayWallShiftVal" style="color:var(--text);">STEADY</strong></span>
       <span>Brain Gate: <strong id="brainGateVal" style="color:var(--text);">WAIT</strong></span>
       <span>Top-OI HS: <strong id="brainTopHsVal" style="color:var(--text);">--</strong></span>
+    <span>Open-Drive (09:16–28): <strong id="brainOpenDriveVal">--</strong></span>
     <span>Chg-OI Walls: <strong id="brainChgWallsVal">--</strong></span>
     </div>
     <div id="brainShadowRow" style="display:none;margin-top:8px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.16);font-size:12px;color:var(--muted);">
@@ -1002,6 +1003,17 @@ fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{if(c && c.ni
               cwEl.style.color = (cw.broken_sups && cw.broken_sups.length) ? '#f87171' : ((cw.broken_ress && cw.broken_ress.length) ? '#34d399' : '#e2e8f0');
             } else {
               cwEl.textContent = '--';
+            }
+          }
+          const odEl = document.getElementById('brainOpenDriveVal');
+          if (odEl) {
+            const od = (d && d.levels && d.levels.open_drive) || {};
+            if (od.summary) {
+              odEl.textContent = od.summary;
+              const c = od.call || null;
+              odEl.style.color = (c && c.opt_type === 'CE') ? '#34d399' : ((c && c.opt_type === 'PE') ? '#f87171' : (od.status === 'WATCHING' ? '#fbbf24' : '#94a3b8'));
+            } else {
+              odEl.textContent = '--';
             }
           }
           const hsEl = document.getElementById('brainTopHsVal');
